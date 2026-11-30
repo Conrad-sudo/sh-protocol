@@ -63,7 +63,7 @@ contract TokenCapTest is Test {
         watched[1] = address(dai);
         vm.prank(owner);
         wallet = SessionHandler(
-            payable(factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0)))
+            payable(factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0))))
         );
 
         vm.deal(address(wallet), 10 ether);

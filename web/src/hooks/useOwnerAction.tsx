@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Message, useToaster } from 'rsuite'
 import { useConnection, useSendTransaction, useSwitchChain } from 'wagmi'
 import { ApiError } from '../api/client'
+import { confirmGuardTx } from '../api/guard'
 import {
   confirmAgentTx,
   confirmOwnerTx,
@@ -11,8 +12,19 @@ import {
   confirmVoidContactsTx,
   prepareOwnerAction,
 } from '../api/wallet'
-import type { Agents, OwnerAction, RecurringPayments, SessionBlock, WalletState } from '../api/types'
+import type {
+  Agents,
+  GuardBlock,
+  GuardState,
+  OwnerAction,
+  PreparedOwnerTx,
+  PreparedTx,
+  RecurringPayments,
+  SessionBlock,
+  WalletState,
+} from '../api/types'
 import { useAuth } from '../auth/useAuth'
+import { addedAgentName, confirmWithFor, type ConfirmWith } from '../lib/guard'
 import {
   errorText,
   GIVE_UP_MS,
@@ -38,6 +50,11 @@ export type OwnerTxPhase =
   /** The user stopped waiting before the wallet answered; it may still send, and then it's picked up. */
   | 'abandoned'
   | 'error'
+  /**
+   * Theft protection holds the change back: `guard` says why, and the ways forward (queue it, or run
+   * it now with a second key's approval) start from it. Nothing was sent.
+   */
+  | 'held'
 
 export interface OwnerTxState {
   phase: OwnerTxPhase
@@ -49,6 +66,11 @@ export interface OwnerTxState {
   error?: string
   /** Sent but not confirmed yet: "Check again" waits for the same transaction. */
   canResume?: boolean
+  /** `held` only: what the guard said, and the request it holds back. */
+  guard?: GuardBlock
+  request?: OwnerTxRequest
+  /** `held` only: the last way tried was declined in the wallet, so nothing was sent. */
+  declined?: boolean
 }
 
 export interface OwnerTxRequest {
@@ -59,16 +81,33 @@ export interface OwnerTxRequest {
   success: string
 }
 
+/**
+ * A transaction built elsewhere, sent from the owner's wallet like any owner change: the queue of a
+ * held change, the change itself with a second key's approval on its end, a waiting change's run.
+ */
+export interface OwnerTxSubmission {
+  key: string
+  tx: PreparedTx
+  success: string
+  /** The endpoint it is confirmed through (lib/guard.ts confirmWithFor); the wallet's own when absent. */
+  confirmWith?: ConfirmWith
+  /** An added agent's name, sent with its confirm. */
+  name?: string
+  /** The hold it answers: shown again, with what went wrong, if the wallet doesn't send it. */
+  hold?: { guard: GuardBlock; request: OwnerTxRequest }
+}
+
 interface PendingOwnerTx {
   chainId: number
   txHash: string
   key: string
   success: string
   /**
-   * `session` for a device's passkey, `recurring` for a recurring payment and `agents` for a trading
-   * agent, which have confirm endpoints of their own; absent for the rest.
+   * `session` for a device's passkey, `recurring` for a recurring payment, `agents` for a trading
+   * agent, `contacts` for the contact signatures and `guard` for theft protection, which have confirm
+   * endpoints of their own; absent for the rest.
    */
-  confirmWith?: 'session' | 'recurring' | 'agents' | 'contacts'
+  confirmWith?: Exclude<ConfirmWith, undefined>
   /** An added agent's name, sent with its confirm: kept here so a reload still names it. */
   name?: string
   /** When the wallet handed the hash back (ms). Every wait is measured from it, not from a page visit. */
@@ -98,9 +137,14 @@ async function confirmOnce(pending: PendingOwnerTx): Promise<{
   session?: SessionBlock
   recurring?: RecurringPayments
   agents?: Agents
+  guard?: GuardState
 }> {
   const body = { chain_id: pending.chainId, tx_hash: pending.txHash }
   const signal = timeoutSignal(REQUEST_TIMEOUT_MS)
+  if (pending.confirmWith === 'guard') {
+    const answer = await confirmGuardTx(body, signal)
+    return answer.status === 'pending' ? { mined: false, seen: answer.seen } : { mined: true, guard: answer.state ?? undefined }
+  }
   if (pending.confirmWith === 'recurring') {
     const answer = await confirmRecurringTx(body, signal)
     return answer.status === 'pending' ? { mined: false, seen: answer.seen } : { mined: true, recurring: answer.recurring }
@@ -184,8 +228,15 @@ export function useOwnerAction(chainId: number, owner: string) {
   const attempt = useRef(0)
   const busy = BUSY.includes(state.phase)
 
-  const fail = (error: unknown, key: string, pending?: PendingOwnerTx) => {
-    if (isUserRejection(error)) setState({ phase: 'cancelled', key, chainId })
+  const fail = (error: unknown, key: string, pending?: PendingOwnerTx, hold?: OwnerTxSubmission['hold']) => {
+    // Not sent, from a hold: the hold comes back, with what went wrong, so another way can be tried.
+    if (hold) {
+      setState(
+        isUserRejection(error)
+          ? { phase: 'held', key, chainId, ...hold, declined: true }
+          : { phase: 'held', key, chainId, ...hold, error: errorText(error) },
+      )
+    } else if (isUserRejection(error)) setState({ phase: 'cancelled', key, chainId })
     else
       setState({
         phase: 'error',
@@ -203,7 +254,7 @@ export function useOwnerAction(chainId: number, owner: string) {
     const stale = () => generation.current !== mine
     try {
       for (;;) {
-        const { mined, seen, session, recurring, agents } = await confirmOnce(pending)
+        const { mined, seen, session, recurring, agents, guard } = await confirmOnce(pending)
         if (stale()) return { kind: 'stale' }
         if (mined) {
           writePending(storageKey, null)
@@ -214,6 +265,9 @@ export function useOwnerAction(chainId: number, owner: string) {
           // So do the recurring payments and the agents, as the confirm read them back from the chain.
           if (recurring) queryClient.setQueryData(['recurring', pending.chainId], recurring)
           if (agents) queryClient.setQueryData(['agents', pending.chainId], agents)
+          if (guard) queryClient.setQueryData(['guard', pending.chainId], guard)
+          // Any owner change may have used a waiting one, or been approved: the protection is read again.
+          else void queryClient.invalidateQueries({ queryKey: ['guard', pending.chainId] })
           await queryClient.invalidateQueries({ queryKey: ['wallet', pending.chainId] })
           return { kind: 'confirmed' }
         }
@@ -286,27 +340,35 @@ export function useOwnerAction(chainId: number, owner: string) {
     return () => window.removeEventListener(HANDOVER_EVENT, listener)
   }, [])
 
-  /** Makes the change. Resolves true once the network has confirmed it. */
-  const run = async ({ key, action, success }: OwnerTxRequest): Promise<boolean> => {
-    if (busy) return false
-    if (!isSupportedChainId(chainId)) {
-      setState({ phase: 'error', key, chainId, error: 'This network is not supported.' })
-      return false
-    }
-    if (!address || address.toLowerCase() !== owner.toLowerCase()) {
-      setState({ phase: 'error', key, chainId, error: "Connect your wallet's owner address first." })
-      return false
-    }
-    const mine = generation.current
+  /**
+   * Whether the owner can sign here; if not, `key`'s control says why (a hold stays, with the reason
+   * under it).
+   */
+  const ready = (key: string, hold?: OwnerTxSubmission['hold']) => {
+    let error: string | null = null
+    if (!isSupportedChainId(chainId)) error = 'This network is not supported.'
+    else if (!address || address.toLowerCase() !== owner.toLowerCase()) error = "Connect your wallet's owner address first."
+    if (error === null) return true
+    setState(hold ? { phase: 'held', key, chainId, ...hold, error } : { phase: 'error', key, chainId, error })
+    return false
+  }
+
+  /** A new attempt: `abandoned` turns true once the user stops waiting on it. */
+  const begin = () => {
     attempt.current += 1
     const thisAttempt = attempt.current
-    const abandoned = () => attempt.current !== thisAttempt
+    return { mine: generation.current, abandoned: () => attempt.current !== thisAttempt }
+  }
+
+  /** What every owner transaction does once built: the right network, the wallet's send, the wait. */
+  const sendAndConfirm = async (
+    { key, tx, success, confirmWith, name, hold }: OwnerTxSubmission,
+    { mine, abandoned }: ReturnType<typeof begin>,
+  ): Promise<boolean> => {
     let pending: PendingOwnerTx
+    // Checked by `ready` already; said again so the type knows it.
+    if (!isSupportedChainId(chainId)) return false
     try {
-      // Prepared first: a change that would fail is refused before the wallet is bothered at all.
-      setState({ phase: 'preparing', key, chainId })
-      const { tx } = await prepareOwnerAction(chainId, action, timeoutSignal(REQUEST_TIMEOUT_MS))
-      if (abandoned()) return false
       if (connectedChainId !== chainId) {
         setState({ phase: 'switching', key, chainId })
         await switchChainAsync({ chainId })
@@ -315,16 +377,11 @@ export function useOwnerAction(chainId: number, owner: string) {
       setState({ phase: 'signing', key, chainId })
       const txHash = await sendTransactionAsync({ ...toTxRequest(tx), chainId })
       pending = { chainId, txHash, key, success, sentAt: Date.now() }
-      if (action.kind === 'session') pending.confirmWith = 'session'
-      if (action.kind === 'recurring') pending.confirmWith = 'recurring'
-      if (action.kind === 'void-contacts') pending.confirmWith = 'contacts'
-      if (action.kind === 'agent') {
-        pending.confirmWith = 'agents'
-        if (action.action === 'add' && action.name) pending.name = action.name
-      }
+      if (confirmWith) pending.confirmWith = confirmWith
+      if (name) pending.name = name
     } catch (error) {
       // Given up on already, so whatever the wallet says now is no longer news.
-      if (!abandoned()) fail(error, key)
+      if (!abandoned()) fail(error, key, undefined, hold)
       return false
     }
     writePending(storageKey, pending)
@@ -339,6 +396,50 @@ export function useOwnerAction(chainId: number, owner: string) {
     const outcome = await poll(pending, pending.sentAt + GIVE_UP_MS)
     settle(outcome, pending)
     return outcome.kind === 'confirmed'
+  }
+
+  /**
+   * Makes the change. Resolves true once the network has confirmed it. A change theft protection
+   * holds back ends in `held` instead, with nothing sent.
+   */
+  const run = async (request: OwnerTxRequest): Promise<boolean> => {
+    const { key, action, success } = request
+    if (busy || !ready(key)) return false
+    const thisAttempt = begin()
+    let prepared: PreparedOwnerTx
+    try {
+      // Prepared first: a change that would fail is refused before the wallet is bothered at all.
+      setState({ phase: 'preparing', key, chainId })
+      prepared = await prepareOwnerAction(chainId, action, timeoutSignal(REQUEST_TIMEOUT_MS))
+    } catch (error) {
+      if (!thisAttempt.abandoned()) fail(error, key)
+      return false
+    }
+    if (thisAttempt.abandoned()) return false
+    if (prepared.tx === null) {
+      setState({ phase: 'held', key, chainId, guard: prepared.guard, request })
+      return false
+    }
+    return sendAndConfirm(
+      { key, tx: prepared.tx, success, confirmWith: confirmWithFor(action), name: addedAgentName(action) },
+      thisAttempt,
+    )
+  }
+
+  /**
+   * Shows `guard` on `request`'s control as if its prepare had answered with it: how a waiting change's
+   * "Approve now" reuses the hold's way forward.
+   */
+  const hold = (request: OwnerTxRequest, guard: GuardBlock) => {
+    if (busy) return
+    attempt.current += 1
+    setState({ phase: 'held', key: request.key, chainId, guard, request })
+  }
+
+  /** Sends a transaction built elsewhere from the owner's wallet. Resolves true once confirmed. */
+  const submit = async (submission: OwnerTxSubmission): Promise<boolean> => {
+    if (busy || !ready(submission.key, submission.hold)) return false
+    return sendAndConfirm(submission, begin())
   }
 
   /** "Stop waiting": gives up on the API or the wallet before any transaction exists. */
@@ -358,7 +459,7 @@ export function useOwnerAction(chainId: number, owner: string) {
     setState({ phase: 'idle' })
   }
 
-  return { state, busy, run, resume, abandon, release }
+  return { state, busy, run, submit, hold, resume, abandon, release, chainId, owner }
 }
 
 export type OwnerActionHandle = ReturnType<typeof useOwnerAction>

@@ -76,6 +76,7 @@ Owners also keep full control of the wallet: pause the wallet, remove any device
 | **`SHRegistry`** | Central settings every wallet reads live: EntryPoint, ERC-8004 registries, oracle, fee, treasury, agent id, and the module new wallets install. A change here reaches every wallet with no redeploy. Swapping the oracle takes a **2-day timelock**. |
 | **`SHOracle`** | Turns token amounts into US dollars with Chainlink feeds. Refuses stale prices, and on L2s refuses to price while the sequencer is down. |
 | **`SHFactory`** | Deploys wallets with CREATE2, so the address is known before the transaction. One signature creates the wallet, installs the hook with its limit, authorizes the first device's passkey, trusts the chain's exchange contracts and funds it. |
+| **`OwnerGuard`** | Optional theft protection for the owner key, chosen at deploy: owner changes wait in public (1 hour to 30 days) or run at once with a guardian's or a passkey's approval; a second key can cancel or freeze; the guardian and a passkey together can recover the wallet. No admin, no upgrade. |
 
 ```
 SHTreasury  (operator — admin root, fee sink)
@@ -85,6 +86,7 @@ SHTreasury  (operator — admin root, fee sink)
             └── SessionHandler  (per user, per chain)
                    ├── validates owner + passkey signatures
                    ├── guards its own admin surface from session keys
+                   ├── optional: OwnerGuard makes the owner key wait (theft protection)
                    ├── pays a small flat protocol fee per agent action
                    └── hook ──▶ SpendingLimitModule ──▶ SHOracle
 ```
@@ -121,7 +123,7 @@ The LLM is DeepSeek (`deepseek-flash`) by default; any [LangChain chat model](ht
 
 ### Security model in one paragraph
 
-The owner key never leaves the user's browser wallet — deploying and every owner action are signed there, so the service is non-custodial. Session keys are passkeys on the user's own devices, so the server holds no key that can move funds, and every agent transaction waits for the user's Face ID, fingerprint or PIN on that exact operation. The agent is handed the user's account by the runtime and cannot pick another. And every agent transaction, no matter which layer produced it, passes through the spending-limit hook on-chain, with its gas capped per operation and per day. API keys are masked in every error, log line and tool result before they leave the server. Full analysis: [THREAT_MODEL.md](THREAT_MODEL.md).
+The owner key never leaves the user's browser wallet — deploying and every owner action are signed there, so the service is non-custodial. Session keys are passkeys on the user's own devices, so the server holds no key that can move funds, and every agent transaction waits for the user's Face ID, fingerprint or PIN on that exact operation. The agent is handed the user's account by the runtime and cannot pick another. And every agent transaction, no matter which layer produced it, passes through the spending-limit hook on-chain, with its gas capped per operation and per day. A wallet can also opt in, at deploy, to theft protection for the owner key itself: its changes wait in public, where a guardian or a passkey can cancel them or freeze the wallet, and the guardian and a passkey together can recover it to a new owner. API keys are masked in every error, log line and tool result before they leave the server. Full analysis: [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -180,7 +182,7 @@ To run the full app instead: `COOKIE_SECURE=0 make api` and `cd web && npm run d
 
 ```bash
 forge test --no-match-path "test/fork/*"   # unit, guard, admin and invariant suites
-make py-test                # the seventeen offline Python suites (no chain, no model)
+make py-test                # the twenty-three offline Python suites (no chain, no model)
 make e2e-test               # full user journey against a running fork (Sepolia; ARGS=arbitrum-fork, ARGS=base-fork, ...)
 make agent-smoke            # a real agent conversation against the fork
 cd web && npm test && npm run e2e

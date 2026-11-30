@@ -180,6 +180,16 @@ describe('HistoryPage', () => {
     expect(unnamed).not.toHaveTextContent('“')
   })
 
+  it("says when theft protection acted: a guardian's cancel, or a second key's sent from another wallet", async () => {
+    stubServer({ transactions: [tx(1, { source: 'guard', action: 'Cancel: Set the spending limit to $500' })] })
+    await renderRoutes(routes, '/history')
+
+    const [cancelled] = await rows()
+    expect(cancelled).toHaveTextContent('Theft protection')
+    expect(cancelled).toHaveTextContent('Cancel: Set the spending limit to $500')
+    expect(cancelled).not.toHaveTextContent('By you')
+  })
+
   it("links each hash to its network's live explorer, a local fork's included", async () => {
     stubServer({
       transactions: [

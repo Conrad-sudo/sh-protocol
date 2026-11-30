@@ -72,7 +72,7 @@ contract SHAdminTest is Test {
         watched[0] = config.usdc;
         vm.prank(owner);
         wallet =
-            SessionHandler(payable(factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0))));
+            SessionHandler(payable(factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)))));
     }
 
     /*//////////////////////////////////////////////////////////////

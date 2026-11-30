@@ -28,6 +28,7 @@ from db import (
     get_wallet_address,
     set_lp_token_pair,
 )
+from owner_guard import guard_of, read_protection
 from parallel import read_all, start_read
 from positions import start_positions_read
 from redact import redact
@@ -44,6 +45,14 @@ router = APIRouter()
 
 # SessionHandler.SESSION_GAS_WINDOW: how long the daily fee budget lasts before it refills.
 SESSION_GAS_WINDOW_SECS = 86_400
+
+
+def _protection(w3: Web3, wallet: Contract) -> dict | None:
+    """The wallet's theft-protection settings (owner_guard.Protection.as_json), or None for no guard."""
+    guard = guard_of(w3, wallet)
+    if guard is None:
+        return None
+    return read_protection(guard, wallet.address).as_json()
 
 
 def _unless_missing(read: Callable[[], Any]) -> Callable[[], Any]:
@@ -429,6 +438,8 @@ def get_wallet_state(chain_id: int, user_id: int = Depends(get_current_user)):
         "gas_budget": _unless_missing(lambda: reads.sessionGasBudget().call()),
         "gas_remaining": _unless_missing(lambda: reads.sessionGasRemaining().call()),
         "gas_window_start": _unless_missing(lambda: reads.sessionGasWindowStart().call()),
+        # Theft protection for the owner key: None for a wallet from before it existed.
+        "protection": lambda: _protection(w3, wallet),
     })
     cfg = state["cfg"]
     tickers = _ticker_map(chain_id)
@@ -484,4 +495,7 @@ def get_wallet_state(chain_id: int, user_id: int = Depends(get_current_user)):
         "balances": balances,
         # Uniswap V3 positions are NFTs, not balances. V2 LP tokens stay in `balances` (_lp_balances).
         "positions": positions.result(),
+        # Theft protection for the owner key, in brief: GET /api/wallet/{chain_id}/guard has the rest
+        # (what is waiting, what happened). None for a wallet made before it existed.
+        "protection": state["protection"],
     }

@@ -98,7 +98,8 @@ contract SessionGuardTest is Test {
         wallet =
             SessionHandler(
                 payable(factory.deployWallet(
-                        DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0)
+                        DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0),
+                        SHFactory.Protection(0, 0, address(0))
                     ))
             );
 
@@ -130,7 +131,8 @@ contract SessionGuardTest is Test {
         SessionHandler w = SessionHandler(
             payable(
                 factory.deployWallet(
-                    DAILY_LIMIT, WINDOW, watched, true, sessionKey.qx, sessionKey.qy, _sessionDeadline(), new address[](0)
+                    DAILY_LIMIT, WINDOW, watched, true, sessionKey.qx, sessionKey.qy, _sessionDeadline(), new address[](0),
+                    SHFactory.Protection(0, 0, address(0))
                 )
             )
         );
@@ -926,13 +928,14 @@ contract SessionGuardTest is Test {
     }
 
     function test_gasCeilings_zeroIsRefusedAtDeploy() public {
+        address guard = factory.OWNER_GUARD(); // read before expectRevert, which would catch it
         vm.expectRevert(SessionHandler.SessionHandler_InvalidGasCeilings.selector);
         new SHFactory(
-            address(this), address(registry), SessionHandler.GasCeilings({maxOpGasCost: 0, sessionGasBudget: 1 ether})
+            address(this), address(registry), SessionHandler.GasCeilings({maxOpGasCost: 0, sessionGasBudget: 1 ether}), guard
         );
         vm.expectRevert(SessionHandler.SessionHandler_InvalidGasCeilings.selector);
         new SHFactory(
-            address(this), address(registry), SessionHandler.GasCeilings({maxOpGasCost: 1 ether, sessionGasBudget: 0})
+            address(this), address(registry), SessionHandler.GasCeilings({maxOpGasCost: 1 ether, sessionGasBudget: 0}), guard
         );
     }
 

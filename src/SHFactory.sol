@@ -26,6 +26,26 @@ contract SHFactory is Ownable, Pausable {
     /// @notice The SessionHandler every wallet is an EIP-1167 clone of.
     address public immutable IMPLEMENTATION;
 
+    /// @notice The OwnerGuard every wallet of this factory asks before an owner-only change, baked into
+    ///         {IMPLEMENTATION}. Here so an indexer can find the one contract whose events carry every
+    ///         wallet's queued changes.
+    address public immutable OWNER_GUARD;
+
+    /**
+     * @notice A deploy's owner-key protection (see {SessionHandler-OWNER_GUARD}). All zero: off, and the
+     *         wallet behaves exactly as one without it.
+     * @param waitSeconds How long an owner-only change waits: from 1 hour to 30 days; 0 for off.
+     * @param noWaitBps   Share of each token's balance the owner may withdraw per day with no wait, in
+     *                    basis points (100 = 1%); 0: every withdrawal waits.
+     * @param guardian    An address held apart from the owner key that can cancel or freeze, or
+     *                    address(0) for none. On, protection needs a guardian or a passkey.
+     */
+    struct Protection {
+        uint32 waitSeconds;
+        uint16 noWaitBps;
+        address guardian;
+    }
+
     /// @notice How many wallets an address has deployed. Doubles as that owner's next CREATE2 salt
     ///         nonce, and as a "does this user already have a wallet?" view a front end can read
     ///         BEFORE asking anyone to sign — cheaper than a reverted transaction.
@@ -54,14 +74,20 @@ contract SHFactory is Ownable, Pausable {
      * @param _registry   The SHRegistry this factory and its wallets read configuration from.
      * @param gasCeilings This chain's starting gas ceilings for every wallet: see
      *                    {SessionHandler-GasCeilings}. Both must be > 0.
+     * @param ownerGuard  This chain's OwnerGuard, deployed before the factory. It has no admin and no
+     *                    upgrade, so fixing it into the implementation fixes it for every wallet.
      */
-    constructor(address owner, address _registry, SessionHandler.GasCeilings memory gasCeilings) Ownable(owner) {
+    constructor(address owner, address _registry, SessionHandler.GasCeilings memory gasCeilings, address ownerGuard)
+        Ownable(owner)
+    {
         REGISTRY = SHRegistry(_registry);
+        OWNER_GUARD = ownerGuard;
         IMPLEMENTATION = address(
             new SessionHandler(
                 SessionHandler.ProtocolAddresses({
                     entryPoint: SHRegistry(_registry).ENTRY_POINT(),
-                    registry: _registry
+                    registry: _registry,
+                    ownerGuard: ownerGuard
                 }),
                 gasCeilings
             )
@@ -136,6 +162,8 @@ contract SHFactory is Ownable, Pausable {
     /// @param sessionKeyValidUntil Unix timestamp the passkey expires at. Must be in the future and
     ///        within {SessionHandler-MAX_SESSION_TTL}; ignored when the key is (0, 0).
     /// @param trustedSpenders Spenders trusted for unpriced-token approvals. May be empty.
+    /// @param protection      Owner-key protection: see {Protection}. All zero for none. Turned on with
+    ///        neither a guardian nor a passkey, the whole deploy reverts.
     function deployWallet(
         int256 dailyLimitUsd,
         uint256 windowDuration,
@@ -144,7 +172,8 @@ contract SHFactory is Ownable, Pausable {
         bytes32 sessionKeyX,
         bytes32 sessionKeyY,
         uint48 sessionKeyValidUntil,
-        address[] calldata trustedSpenders
+        address[] calldata trustedSpenders,
+        Protection calldata protection
     ) external payable whenNotPaused returns (address) {
         address module = REGISTRY.spendingLimitModule();
         if (module == address(0)) revert SHFactory_SpendingLimitModuleNotSet();
@@ -171,7 +200,10 @@ contract SHFactory is Ownable, Pausable {
                     sessionKeyX: sessionKeyX,
                     sessionKeyY: sessionKeyY,
                     sessionKeyValidUntil: sessionKeyValidUntil,
-                    trustedSpenders: trustedSpenders
+                    trustedSpenders: trustedSpenders,
+                    waitSeconds: protection.waitSeconds,
+                    noWaitBps: protection.noWaitBps,
+                    guardian: protection.guardian
                 })
             );
 

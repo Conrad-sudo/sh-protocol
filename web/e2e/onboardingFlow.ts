@@ -8,6 +8,7 @@ export const STEPS = {
   fund: 'Prefund your Mitfah smart wallet',
   // "Your passkey" when this device already has one.
   passkey: /^(Create your passkey|Your passkey)$/,
+  protection: 'Protect your owner key',
   review: 'Check the details',
 } as const
 
@@ -25,6 +26,8 @@ export interface WalkOptions {
    * addPasskeyAuthenticator), use the one this device already has, or skip it (the default).
    */
   passkey?: { deviceName: string } | 'existing' | 'skip'
+  /** Changes the theft-protection step before continuing; left alone, protection stays off. */
+  editProtection?: (step: Locator) => Promise<void>
 }
 
 /**
@@ -49,7 +52,10 @@ export async function closeTokenPicker(page: Page) {
   await expect(page.getByRole('listbox')).toBeHidden()
 }
 
-export async function walkOnboarding(page: Page, { network, editLimits, onStep, passkey = 'skip' }: WalkOptions = {}) {
+export async function walkOnboarding(
+  page: Page,
+  { network, editLimits, onStep, passkey = 'skip', editProtection }: WalkOptions = {},
+) {
   const step = async (name: StepName) => {
     const region = page.getByRole('region', { name: STEPS[name] })
     await expect(region).toBeVisible()
@@ -86,6 +92,10 @@ export async function walkOnboarding(page: Page, { network, editLimits, onStep, 
     await passkeyStep.getByLabel('Name for this device').fill(passkey.deviceName)
     await passkeyStep.getByRole('button', { name: 'Create passkey' }).click()
   }
+
+  const protection = await step('protection')
+  await editProtection?.(protection)
+  await next(protection)
 
   const review = await step('review')
   await review.getByRole('button', { name: 'Create wallet' }).click()

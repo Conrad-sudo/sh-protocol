@@ -51,7 +51,7 @@ contract InvariantSH is StdInvariant, Test {
         watched[1] = address(dai);
         vm.prank(config.account);
         wallet =
-            SessionHandler(payable(factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0))));
+            SessionHandler(payable(factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)))));
 
         vm.deal(address(wallet), 100 ether);
         usdc.mint(address(wallet), 1_000_000e6);

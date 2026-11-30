@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
+import { getAddress } from 'viem'
 import { useConnection, useSwitchChain } from 'wagmi'
 import {
   Button,
@@ -39,7 +40,16 @@ import { useTokens } from '../../hooks/useTokens'
 import { useLayoutMode } from '../../layouts/useLayoutMode'
 import { ASSISTANT_KEY_DAYS, ASSISTANT_KEY_TTL_SECS } from '../../lib/assistant'
 import { describedBy } from '../../lib/fields'
-import { formatUsd, formatWindow, isValidAmount } from '../../lib/format'
+import { formatUsd, formatWindow, isValidAmount, shortAddress } from '../../lib/format'
+import {
+  DEFAULT_NO_WAIT_BPS,
+  DEFAULT_WAIT_SECS,
+  formatShare,
+  formatWait,
+  guardianProblem,
+  NO_WAIT_CHOICES,
+  WAIT_CHOICES,
+} from '../../lib/guard'
 import { DEVICE_NAME_MAX, defaultDeviceName, deviceNameProblem, passkeysSupported } from '../../lib/passkey'
 import { WINDOW_CHOICES } from '../../lib/spending'
 import { chainName, isSupportedChainId } from '../../wallet/chains'
@@ -50,11 +60,12 @@ const STEP_TITLES = [
   'Set your limit',
   'Prefund your wallet',
   'Create your passkey',
+  'Protect your owner key',
   'Review and create',
 ] as const
 
-type WizardStep = 'network' | 'limits' | 'fund' | 'passkey' | 'review'
-const WIZARD_INDEX: Record<WizardStep, number> = { network: 0, limits: 1, fund: 2, passkey: 3, review: 4 }
+type WizardStep = 'network' | 'limits' | 'fund' | 'passkey' | 'protection' | 'review'
+const WIZARD_INDEX: Record<WizardStep, number> = { network: 0, limits: 1, fund: 2, passkey: 3, protection: 4, review: 5 }
 
 interface Draft {
   chainId: number | null
@@ -72,6 +83,28 @@ interface Draft {
    * is added in Controls).
    */
   passkey: Passkey | null
+  /** Theft protection for the owner key: off unless the user turns it on (it can't be added later). */
+  protection: ProtectionDraft
+}
+
+interface ProtectionDraft {
+  on: boolean
+  waitSecs: number
+  noWaitBps: number
+  /** As typed; empty for none. */
+  guardian: string
+}
+
+/**
+ * Why protection as drafted can't be created, or null. It needs a second key: a guardian, or the
+ * passkey the wallet is created trusting.
+ */
+function protectionProblem(draft: Pick<Draft, 'protection' | 'passkey'>, owner: string | null): string | null {
+  const { on, guardian } = draft.protection
+  if (!on) return null
+  if (guardian.trim()) return guardianProblem(guardian, owner ?? '')
+  if (!draft.passkey) return 'Add a guardian, or go back and create a passkey: protection needs a second key.'
+  return null
 }
 
 const BUSY: DeployPhase[] = ['preparing', 'signing', 'confirming']
@@ -116,6 +149,7 @@ export function OnboardingPage() {
     tickers: [],
     prefund: null,
     passkey: null,
+    protection: { on: false, waitSecs: DEFAULT_WAIT_SECS, noWaitBps: DEFAULT_NO_WAIT_BPS, guardian: '' },
   })
 
   const { state: deployState, deploy, resume, abandon, startOver } = useDeploy(result => {
@@ -164,6 +198,9 @@ export function OnboardingPage() {
   const createWallet = async (tokens: Token[]) => {
     const limited = counts(draft, tokens)
     if (!address || chainId === null || (limited && draft.limitUsd === null)) return
+    if (protectionProblem(draft, owner)) return
+    const { protection } = draft
+    const guardian = protection.guardian.trim()
     await deploy({
       chain_id: chainId,
       deployer: address,
@@ -175,6 +212,13 @@ export function OnboardingPage() {
       prefund_eth: prefund,
       key_id: draft.passkey?.key_id ?? null,
       session_ttl_secs: ASSISTANT_KEY_TTL_SECS,
+      ...(protection.on && {
+        protection: {
+          wait_secs: protection.waitSecs,
+          no_wait_bps: protection.noWaitBps,
+          guardian: guardian ? getAddress(guardian) : null,
+        },
+      }),
     })
   }
 
@@ -199,7 +243,7 @@ export function OnboardingPage() {
         chain={chain}
         owner={address}
         busy={deploying}
-        onBack={() => setStep('passkey')}
+        onBack={() => setStep('protection')}
         onCreate={tokens => void createWallet(tokens)}
         progress={progress}
       />
@@ -333,8 +377,18 @@ export function OnboardingPage() {
         onBack={() => setStep('fund')}
         onDone={passkey => {
           setDraft(d => ({ ...d, passkey }))
-          setStep('review')
+          setStep('protection')
         }}
+      />
+    )
+  } else if (step === 'protection') {
+    body = (
+      <ProtectionStep
+        draft={draft}
+        owner={owner}
+        onChange={patch => setDraft(d => ({ ...d, protection: { ...d.protection, ...patch } }))}
+        onBack={() => setStep('passkey')}
+        onNext={() => setStep('review')}
       />
     )
   } else {
@@ -344,7 +398,7 @@ export function OnboardingPage() {
         chain={chain}
         owner={address}
         busy={false}
-        onBack={() => setStep('passkey')}
+        onBack={() => setStep('protection')}
         onCreate={tokens => void createWallet(tokens)}
         progress={null}
       />
@@ -574,6 +628,8 @@ function ReviewStep({
             ? `${ASSISTANT_KEY_DAYS} days, approved with the passkey on “${draft.passkey.device_name}”; renewable any time in Controls`
             : "None yet: the assistant can't send anything until you add a device in Controls"}
         </dd>
+        <dt>Theft protection</dt>
+        <dd>{protectionSummary(draft)}</dd>
       </dl>
       {draft.chainId !== null && <NetworkBanner chainId={draft.chainId} fork={chain?.fork} />}
       {progress}
@@ -591,6 +647,107 @@ function ReviewStep({
           </Button>
         </div>
       )}
+    </StepBody>
+  )
+}
+
+/** The protection as the review lists it. */
+function protectionSummary(draft: Pick<Draft, 'protection' | 'passkey'>): string {
+  const { on, waitSecs, noWaitBps, guardian } = draft.protection
+  if (!on) return 'Off: your owner key acts at once'
+  const typed = guardian.trim()
+  const keys = [draft.passkey && 'your passkey', typed && `your guardian ${shortAddress(typed)}`].filter(Boolean).join(' or ')
+  const share = noWaitBps === 0 ? 'every withdrawal waits' : `${formatShare(noWaitBps)} of each token a day leaves at once`
+  return `Changes wait ${formatWait(waitSecs)}, or run at once with ${keys}'s approval; ${share}`
+}
+
+/**
+ * Theft protection for the owner key, chosen now or never: the wallet sets it up as it is created.
+ * Off by default. On, it needs a second key: the passkey just made, or a guardian.
+ */
+function ProtectionStep({
+  draft,
+  owner,
+  onChange,
+  onBack,
+  onNext,
+}: {
+  draft: Draft
+  owner: string | null
+  onChange: (patch: Partial<ProtectionDraft>) => void
+  onBack: () => void
+  onNext: () => void
+}) {
+  const { protection } = draft
+  const problem = protectionProblem(draft, owner)
+  // Said under the guardian field once something is typed there, or when it's the one thing missing.
+  const shown = protection.guardian.trim() || !draft.passkey ? problem : null
+
+  return (
+    <StepBody
+      title="Protect your owner key"
+      intro="If someone steals the wallet that owns this one, they could empty it at once. With protection, changes that could move money wait first, so you can cancel them. It can only be turned on now."
+    >
+      <RadioTileGroup
+        aria-label="Theft protection"
+        value={protection.on ? 'on' : 'off'}
+        onChange={value => onChange({ on: value === 'on' })}
+        className="mf-tiles"
+      >
+        <RadioTile value="off" label="Off">
+          Your owner key acts at once, like any wallet's.
+        </RadioTile>
+        <RadioTile value="on" label="On">
+          Changes wait. A passkey or a guardian can approve one to run at once, cancel it, or freeze the wallet.
+        </RadioTile>
+      </RadioTileGroup>
+      {protection.on && (
+        <Form fluid className="mf-auth-form mf-protection-form">
+          <Form.Group controlId="protection-wait">
+            <FieldLabel help="How long an owner change waits before it can run.">Wait</FieldLabel>
+            <SegmentedControl
+              aria-label="Wait"
+              data={WAIT_CHOICES}
+              value={protection.waitSecs}
+              onChange={value => onChange({ waitSecs: Number(value) })}
+            />
+          </Form.Group>
+          <Form.Group controlId="protection-no-wait">
+            <FieldLabel help="Of each token's balance, what your owner key alone may withdraw a day without waiting.">
+              No-wait withdrawals
+            </FieldLabel>
+            <SegmentedControl
+              aria-label="No-wait withdrawals"
+              data={NO_WAIT_CHOICES}
+              value={protection.noWaitBps}
+              onChange={value => onChange({ noWaitBps: Number(value) })}
+            />
+          </Form.Group>
+          <Form.Group controlId="protection-guardian">
+            <FieldLabel
+              help={
+                draft.passkey
+                  ? 'Optional: a wallet you hold apart from your owner key, such as a hardware wallet. With one, a lost owner key can be recovered.'
+                  : "Needed, as you have no passkey: a wallet you hold apart from your owner key, such as a hardware wallet."
+              }
+            >
+              Guardian
+            </FieldLabel>
+            <Input
+              id="protection-guardian"
+              value={protection.guardian}
+              placeholder="0x…"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={value => onChange({ guardian: value })}
+              aria-describedby={describedBy('protection-guardian', shown)}
+              aria-invalid={!!shown}
+            />
+            {shown && <FieldError>{shown}</FieldError>}
+          </Form.Group>
+        </Form>
+      )}
+      <StepNav onBack={onBack} onNext={onNext} nextDisabled={problem !== null} />
     </StepBody>
   )
 }

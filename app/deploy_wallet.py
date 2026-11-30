@@ -2,6 +2,7 @@ import os
 import sys
 import time
 from eth_utils import keccak
+from web3 import Web3
 from web3.logs import DISCARD
 from constants import get_default_spenders
 from network_config import load_network_config_by_name, load_network_config
@@ -148,11 +149,26 @@ def _default_watched_tokens(user_id: int, chain_name: str) -> list[str]:
     return [load_ierc20(user_id=user_id, token=ticker).address for ticker in tickers]
 
 
+def harness_protection() -> tuple[int, int, str]:
+    """
+    The theft protection the harness deploys with: off, unless HARNESS_GUARD_WAIT_SECS sets a wait
+    (1 hour to 30 days), with HARNESS_GUARD_NO_WAIT_BPS the no-wait share (100 = 1%) and
+    HARNESS_GUARD_GUARDIAN the guardian (none: the harness's passkey is the second key). The web
+    deploy takes the same three from the user (routes/deploy.ProtectionRequest).
+    """
+    wait = int(os.getenv("HARNESS_GUARD_WAIT_SECS", "0") or 0)
+    if wait == 0:
+        return (0, 0, "0x" + "00" * 20)
+    guardian = (os.getenv("HARNESS_GUARD_GUARDIAN") or "").strip()
+    return (wait, int(os.getenv("HARNESS_GUARD_NO_WAIT_BPS", "0") or 0),
+            Web3.to_checksum_address(guardian) if guardian else "0x" + "00" * 20)
+
+
 def deploy_wallet(user_id: int, chain_name: str):
     """
     Deploys a new SessionHandler wallet for user_id by calling SHFactory.deployWallet(
     dailyLimitUsd, windowDuration, watchedTokens, nativeMetered, sessionKeyX, sessionKeyY,
-    sessionKeyValidUntil, trustedSpenders) on the given chain, then persists the resulting address
+    sessionKeyValidUntil, trustedSpenders, protection) on the given chain, then persists the resulting address
     to wallet.db. The first four arguments seed the wallet's spending-cap config: SpendingLimitModule is installed
     as a hook with a DEFAULT_DAILY_LIMIT_USD cap per DEFAULT_WINDOW_SECS window, metering the
     DEFAULT_WATCHED_TICKERS for this network.
@@ -243,6 +259,8 @@ def deploy_wallet(user_id: int, chain_name: str):
         session_key.qy,
         session_key_valid_until,
         trusted_spenders,
+        # Theft protection for the owner key: off unless the environment asks (harness_protection).
+        harness_protection(),
     ).build_transaction(
         {   "value": w3.to_wei(WALLET_PREFUND_ETH_LIVE if "fork" not in chain_name and chain_name != "anvil"
                            else WALLET_PREFUND_ETH_LOCAL, "ether"),

@@ -562,6 +562,96 @@ def _migrate_contact_passes(db: sqlite3.Connection):
     db.commit()
 
 
+def _migrate_owner_guard(db: sqlite3.Connection):
+    """
+    Adds what Mitfah keeps about owner-key protection (2026-11-29, owner_guard.py, guard_watch.py).
+    The chain holds every rule and setting; these hold only what the chain can't be asked for.
+
+    `guard_events`: each event a wallet's OwnerGuard emitted for a wallet Mitfah knows, read from the
+    guard's logs by the keeper (guard_watch.scan) or from the receipt of a transaction the app saw
+    (guard_watch.record_receipt), one row per log. `args` is the event's arguments as JSON, addresses
+    checksummed and bytes as 0x hex. `notified_at` is when the owner was told about it on Telegram,
+    NULL until then: whichever process records an event, the keeper does the telling, once.
+
+    `guard_entries`: each change queued on a wallet, from its Queued event to its end -- 'waiting',
+    then 'used' (it ran), 'cancelled' (a second key cancelled it) or 'void' (a freeze, an unfreeze,
+    a recovery or a turn-off ended its epoch). Because the guard lists nothing, this is the only way
+    to know what a wallet has waiting. `data` is the plain call, 0x hex. The same call can be queued
+    again once it expires or is cancelled, under the same id, so a row is (chain, id, ready_at).
+
+    `guard_watch`: how far the keeper has read each chain's guard. A different guard address (the
+    protocol redeployed) starts again from the chain's head.
+
+    `guard_recovery_claims`: a new owner's signed consent to take over an account's wallet and the
+    account with it (owner_guard.recovery_consent_message), saved when the recovery is built. After
+    a recovery, the account signs in as the new owner only if a claim matches it: same wallet, same
+    account, same new owner, and a `deadline` (the recovery signature's) not before the recovery
+    mined. `signature` is kept as the proof.
+
+    And a new kind of History row, source 'guard': see the index below.
+    """
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS guard_events (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            chain_id    INTEGER NOT NULL,
+            account     TEXT NOT NULL,
+            event       TEXT NOT NULL,
+            args        TEXT NOT NULL,
+            tx_hash     TEXT NOT NULL,
+            log_index   INTEGER NOT NULL,
+            block       INTEGER NOT NULL,
+            mined_at    INTEGER,
+            seen_at     INTEGER NOT NULL,
+            notified_at INTEGER
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS guard_events_by_log ON guard_events (chain_id, tx_hash, log_index);
+        CREATE INDEX IF NOT EXISTS guard_events_by_account ON guard_events (chain_id, account, block);
+        CREATE INDEX IF NOT EXISTS guard_events_unnotified ON guard_events (chain_id) WHERE notified_at IS NULL;
+
+        CREATE TABLE IF NOT EXISTS guard_entries (
+            chain_id  INTEGER NOT NULL,
+            account   TEXT NOT NULL,
+            id        TEXT NOT NULL,
+            target    TEXT NOT NULL,
+            data      TEXT NOT NULL,
+            ready_at  INTEGER NOT NULL,
+            queued_tx TEXT NOT NULL,
+            queued_at INTEGER,
+            status    TEXT NOT NULL,
+            closed_tx TEXT,
+            PRIMARY KEY (chain_id, id, ready_at)
+        );
+        CREATE INDEX IF NOT EXISTS guard_entries_by_account ON guard_entries (chain_id, account, status);
+
+        CREATE TABLE IF NOT EXISTS guard_watch (
+            chain_id   INTEGER PRIMARY KEY,
+            guard      TEXT NOT NULL,
+            next_block INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS guard_recovery_claims (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            chain_id   INTEGER NOT NULL,
+            account    TEXT NOT NULL,
+            user_id    INTEGER NOT NULL,
+            new_owner  TEXT NOT NULL,
+            deadline   INTEGER NOT NULL,
+            issued_at  INTEGER NOT NULL,
+            signature  TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS guard_recovery_claims_by_wallet
+            ON guard_recovery_claims (chain_id, account, new_owner);
+
+        -- 'guard' rows in the History tab: a transaction to a wallet's guard that Mitfah didn't make
+        -- (a guardian's freeze, a change queued from a block explorer), seen by guard_watch. One per
+        -- wallet and hash, as for 'outside' rows.
+        CREATE UNIQUE INDEX IF NOT EXISTS transactions_by_guard_hash
+            ON transactions (chain_id, wallet, tx_hash) WHERE source = 'guard';
+    """)
+    db.commit()
+
+
 def _create_schema(db: sqlite3.Connection):
     """
     Every table and index, as they stood when the migrations were numbered (2026-10-08). Frozen
@@ -871,6 +961,7 @@ MIGRATIONS = (
     _migrate_personal_tokens,        # 12: personal access tokens for /mcp
     _migrate_agents,                 # 13: trading agents, and which agent made a trade
     _migrate_contact_passes,         # 14: each contact's owner signature, which the wallet checks
+    _migrate_owner_guard,            # 15: owner-key protection: guard events, queued changes, the watcher
 )
 
 

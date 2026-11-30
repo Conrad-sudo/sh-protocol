@@ -26,6 +26,7 @@ import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/Messa
 import {SHOracle} from "./SHOracle.sol";
 import {SHRegistry} from "./SHRegistry.sol";
 import {SpendingLimitModule} from "./SpendingLimitModule.sol";
+import {OwnerGuard} from "./OwnerGuard.sol";
 import {WebAuthnNative} from "./utils/WebAuthnNative.sol";
 import {IUserOpHooks} from "./interfaces/IUserOpHooks.sol";
 import {Context} from "@openzeppelin/contracts/utils/Context.sol";
@@ -86,6 +87,13 @@ import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/Cont
  *      SpendingLimitModule's preCheck refuses any execute-routed call to its own admin surface, for
  *      every caller including the owner. The owner's supported route to the cap settings is the
  *      passthroughs below, which call the module directly with the account as msg.sender.
+ * @dev OWNER-KEY PROTECTION, opt-in at deploy ({InitConfig-waitSeconds}). The owner key is the one key
+ *      the cap does not bind, so a stolen one could take everything at once. With protection on, every
+ *      owner-only change that could move money, add a key or loosen a limit asks {OWNER_GUARD} first
+ *      ({onlyOwnerAfterWait}, the owner branch of {execute}, {withdraw}): it runs only after waiting in
+ *      the guard's public queue, where the user's guardian or passkey can cancel it, or with a second
+ *      key's approval attached. The owner's own UserOps are refused meanwhile. The brakes stay instant.
+ *      With protection off, the guard returns at once and the wallet behaves exactly as before.
  */
 contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     using SafeERC20 for IERC20;
@@ -155,6 +163,14 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     /// @dev Thrown by {executeUserOp} for an op a validator module did not approve, or whose callData
     ///      does not go on to call {execute}.
     error SessionHandler_NotModuleOp();
+    /// @dev Thrown by the constructor when the OwnerGuard address has no code: every owner-only change
+    ///      asks it, so a wallet without one could never change anything.
+    error SessionHandler_InvalidOwnerGuard();
+    /// @dev Thrown by {initialize} when the deploy turns owner-key protection on with neither a
+    ///      guardian nor a passkey: nobody could then cancel what a stolen owner key queues.
+    error SessionHandler_NoSecondKey();
+    /// @dev Thrown when anything but {OWNER_GUARD} calls {recoverOwner}.
+    error SessionHandler_NotOwnerGuard();
 
     /*//////////////////////////////////////////////////////////////
                                     EVENTS
@@ -241,6 +257,11 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     address public immutable ENTRY_POINT;
     /// @notice SHRegistry this wallet resolves the fee, treasury and oracle from, per call.
     SHRegistry public immutable REGISTRY;
+    /// @notice OwnerGuard every owner-only change asks first: the opt-in wait and guardian that slow a
+    ///         stolen owner key down. Its {OwnerGuard-check} returns at once for a wallet that chose no
+    ///         wait, so such a wallet behaves exactly as before. AgentModule and RecurringPaymentModule
+    ///         read it here too, so a module can never consult a different guard than its wallet does.
+    OwnerGuard public immutable OWNER_GUARD;
 
     // Storage below is ordered to pack. The inherited layout ends with a slot holding
     // AccountERC7579Hooked's `_hook` (20 bytes) and Pausable's `_paused` (1 byte); the first two
@@ -339,7 +360,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     //////////////////////////////////////////////////////////////*/
 
     /**
-     * @notice The two protocol addresses every wallet shares. SHFactory passes them once, when it
+     * @notice The three protocol addresses every wallet shares. SHFactory passes them once, when it
      *         constructs the implementation that all of its wallets are cloned from.
      * @dev Kept out of {InitConfig} because they are identical for every wallet a factory deploys, so
      *      they become immutables of the implementation instead of per-wallet storage. Nothing is lost
@@ -347,10 +368,12 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *      to one registry for life.
      * @param entryPoint This deployment's ERC-4337 EntryPoint (v0.7).
      * @param registry   SHRegistry every wallet reads protocol config from.
+     * @param ownerGuard OwnerGuard every wallet's owner-only changes ask (see {OWNER_GUARD}).
      */
     struct ProtocolAddresses {
         address entryPoint;
         address registry;
+        address ownerGuard;
     }
 
     /**
@@ -373,8 +396,10 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
         if (gasCeilings.maxOpGasCost == 0 || gasCeilings.sessionGasBudget == 0) {
             revert SessionHandler_InvalidGasCeilings();
         }
+        if (protocol.ownerGuard.code.length == 0) revert SessionHandler_InvalidOwnerGuard();
         ENTRY_POINT = protocol.entryPoint;
         REGISTRY = SHRegistry(protocol.registry);
+        OWNER_GUARD = OwnerGuard(protocol.ownerGuard);
         DEFAULT_MAX_OP_GAS_COST = gasCeilings.maxOpGasCost;
         DEFAULT_SESSION_GAS_BUDGET = gasCeilings.sessionGasBudget;
         _disableInitializers();
@@ -409,6 +434,13 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *                            {MAX_SESSION_TTL}. Ignored when the key is (0, 0).
      * @param trustedSpenders     Spenders trusted for unpriced-token approvals (typically the DEX
      *                            router). May be empty.
+     * @param waitSeconds         Owner-key protection (see {OWNER_GUARD}): how long an owner-only change
+     *                            waits, from 1 hour to 30 days. 0 leaves protection off, and the next
+     *                            two are then ignored.
+     * @param noWaitBps           Share of each token's balance the owner may still withdraw per day with
+     *                            no wait, in basis points (100 = 1%); 0: every withdrawal waits.
+     * @param guardian            An address, held apart from the owner key, that can cancel or freeze;
+     *                            address(0) for none. Protection needs a guardian or a passkey.
      */
     struct InitConfig {
         address owner;
@@ -423,6 +455,9 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
         bytes32 sessionKeyY;
         uint48 sessionKeyValidUntil;
         address[] trustedSpenders;
+        uint32 waitSeconds;
+        uint16 noWaitBps;
+        address guardian;
     }
 
     /**
@@ -493,10 +528,69 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
         for (uint256 i = 0; i < cfg.trustedSpenders.length; i++) {
             SH_MODULE.addTrustedSpender(cfg.trustedSpenders[i]);
         }
+
+        // Owner-key protection, if the deploy chose a wait. LAST, because the guard reads this wallet's
+        // owner (a guardian may not be it) and because protection needs a second key that already
+        // exists: a guardian, or the passkey granted above. Without one, nobody could cancel what a
+        // stolen owner key queues, and the wait would only delay the theft.
+        if (cfg.waitSeconds != 0) {
+            if (cfg.guardian == address(0) && _sessionKeys.length() == 0) revert SessionHandler_NoSecondKey();
+            OWNER_GUARD.setup(cfg.waitSeconds, cfg.noWaitBps, cfg.guardian);
+        }
     }
 
     function entryPoint() public view override returns (IEntryPoint) {
         return IEntryPoint(ENTRY_POINT);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                     OWNER-KEY PROTECTION (OwnerGuard)
+    //////////////////////////////////////////////////////////////*/
+
+    /**
+     * @dev `onlyOwner`, then {OWNER_GUARD}'s say about this exact call. For a wallet whose deploy chose
+     *      no wait the guard returns at once. With protection on, the call runs only if the owner
+     *      queued it on the guard and the wait is over, or if it carries a second key's (the
+     *      guardian's or a passkey's) approval at the end of its calldata. Either is used up.
+     * @dev On every owner-only change that could move money, add a key, or loosen a limit. The brakes
+     *      -- {pause}, {addWatchedToken}, {removeTrustedSpender}, {removeAllowedTarget} -- keep plain
+     *      `onlyOwner`: they only ever tighten, so a user racing a thief must never wait for them.
+     *      {withdraw} asks the guard in its own way (see there).
+     */
+    modifier onlyOwnerAfterWait() {
+        _checkOwnerAfterWait();
+        _;
+    }
+
+    /// @dev One copy of the modifier's body, called from each function it guards: inlined into 21
+    ///      functions it would cost this contract more bytes than it can spare.
+    function _checkOwnerAfterWait() private {
+        _checkOwner();
+        OWNER_GUARD.check(address(this), msg.data);
+    }
+
+    /// @notice Transfers ownership. Only the owner, and with protection on only after the wait or with
+    ///         a second key's approval -- otherwise a stolen owner key would simply hand itself the wallet.
+    function transferOwnership(address newOwner) public override onlyOwnerAfterWait {
+        if (newOwner == address(0)) revert OwnableInvalidOwner(address(0));
+        _transferOwnership(newOwner);
+    }
+
+    /// @notice Leaves the wallet without an owner. Only the owner, and with protection on only after the
+    ///         wait or with a second key's approval.
+    function renounceOwnership() public override onlyOwnerAfterWait {
+        _transferOwnership(address(0));
+    }
+
+    /**
+     * @notice Hands the wallet to `newOwner`. Only {OWNER_GUARD} may call it, from its `recover`: the
+     *         wallet's guardian and one of its passkeys together, when the owner key is lost or stolen.
+     * @dev No owner check, on purpose: the point is to work without the owner key. The guard has already
+     *      checked both second keys and refuses address(0), the wallet itself and the guardian.
+     */
+    function recoverOwner(address newOwner) external {
+        if (msg.sender != address(OWNER_GUARD)) revert SessionHandler_NotOwnerGuard();
+        _transferOwnership(newOwner);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -516,6 +610,10 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      * @dev Anyone else reverts with {Account-AccountUnauthorized}. The EntryPoint is compared before the
      *      owner so a passkey-signed op, which never needs the owner, doesn't pay to read that slot. It
      *      also means an owner set to the EntryPoint or the account itself stays restricted.
+     * @dev The owner's direct call asks {OWNER_GUARD} first, like every owner-only change: with the
+     *      wallet's protection on it must have waited in the guard's queue, or carry a second key's
+     *      approval. Passkey, agent and executor executions never ask it -- the guard slows the owner
+     *      key only.
      */
     function execute(bytes32 mode, bytes calldata executionCalldata) public payable override whenNotPaused {
         Mode execMode = Mode.wrap(mode);
@@ -525,8 +623,11 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
             _guardSessionExecution(execMode, executionCalldata);
 
             _applyFee(false);
-        } else if (msg.sender != owner()) {
-            revert AccountUnauthorized(msg.sender);
+        } else {
+            if (msg.sender != owner()) revert AccountUnauthorized(msg.sender);
+            // The owner's direct call can do anything, so with protection on it runs only as an exact
+            // call that was queued and waited for, or that a second key approved (OwnerGuard).
+            OWNER_GUARD.check(address(this), msg.data);
         }
         _execute(execMode, executionCalldata);
     }
@@ -538,7 +639,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     ///      {execute}'s {_guardSessionExecution}) to install a malicious validator/executor and
     ///      escape the spending cap. Deployment is unaffected: {initialize} uses the internal
     ///      {_installModule} rather than this external entrypoint.
-    function installModule(uint256 moduleTypeId, address module, bytes calldata initData) public override onlyOwner {
+    function installModule(uint256 moduleTypeId, address module, bytes calldata initData) public override onlyOwnerAfterWait {
         _installModule(moduleTypeId, module, initData);
     }
 
@@ -550,7 +651,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     function uninstallModule(uint256 moduleTypeId, address module, bytes calldata deInitData)
         public
         override
-        onlyOwner
+        onlyOwnerAfterWait
     {
         _uninstallModule(moduleTypeId, module, deInitData);
     }
@@ -569,12 +670,12 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     ///      hook runs and the account reaches the module as itself.
 
     /// @notice Sets the account's max USD spend per window (18 decimals). Forwards to SH_MODULE.setDailyLimit.
-    function setDailyLimit(int256 dailyLimitUsd) external onlyOwner {
+    function setDailyLimit(int256 dailyLimitUsd) external onlyOwnerAfterWait {
         SH_MODULE.setDailyLimit(dailyLimitUsd);
     }
 
     /// @notice Sets the account's spending-window length in seconds. Forwards to SH_MODULE.setWindowDuration.
-    function setWindowDuration(uint256 windowDuration) external onlyOwner {
+    function setWindowDuration(uint256 windowDuration) external onlyOwnerAfterWait {
         SH_MODULE.setWindowDuration(windowDuration);
     }
 
@@ -589,7 +690,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     ///      caller names it; address(0) leaves the watched list alone.
     /// @param metered       True to count native value toward the USD cap; false to leave it out.
     /// @param wrappedNative The chain's wrapped native token, or address(0) to change the flag only.
-    function setNativeMetering(bool metered, address wrappedNative) external onlyOwner {
+    function setNativeMetering(bool metered, address wrappedNative) external onlyOwnerAfterWait {
         SH_MODULE.setNativeMetering(metered);
         if (wrappedNative == address(0)) return;
         if (metered) SH_MODULE.addWatchedToken(wrappedNative);
@@ -602,17 +703,17 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     }
 
     /// @notice Removes a token from the account's watched list. Forwards to SH_MODULE.removeWatchedToken.
-    function removeWatchedToken(address token) external onlyOwner {
+    function removeWatchedToken(address token) external onlyOwnerAfterWait {
         SH_MODULE.removeWatchedToken(token);
     }
 
     /// @notice Caps a token in its own units, or changes its cap. Forwards to SH_MODULE.setTokenCap.
-    function setTokenCap(address token, uint256 limit) external onlyOwner {
+    function setTokenCap(address token, uint256 limit) external onlyOwnerAfterWait {
         SH_MODULE.setTokenCap(token, limit);
     }
 
     /// @notice Removes a token's cap. Forwards to SH_MODULE.removeTokenCap.
-    function removeTokenCap(address token) external onlyOwner {
+    function removeTokenCap(address token) external onlyOwnerAfterWait {
         SH_MODULE.removeTokenCap(token);
     }
 
@@ -642,7 +743,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
     ///      The list holds whatever {InitConfig-trustedSpenders} seeded at deploy, which is EMPTY
     ///      unless the deploying caller passed one -- it is never protocol config. Use this to grant
     ///      a spender afterwards, or on a wallet deployed with an empty list.
-    function addTrustedSpender(address spender) external onlyOwner {
+    function addTrustedSpender(address spender) external onlyOwnerAfterWait {
         SH_MODULE.addTrustedSpender(spender);
     }
 
@@ -670,7 +771,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *      holds entries, which makes this a plain "turn on".
      * @param targets The contracts session keys may call. Each must not be address(0).
      */
-    function enableAllowList(address[] calldata targets) external onlyOwner {
+    function enableAllowList(address[] calldata targets) external onlyOwnerAfterWait {
         _addAllowedTargets(targets);
         _setAllowlistEnabled(true);
     }
@@ -681,7 +782,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *      is always allowed, so the owner can never be locked out of restoring service.
      * @param enabled True to enforce the allowlist.
      */
-    function toggleAllowList(bool enabled) external onlyOwner {
+    function toggleAllowList(bool enabled) external onlyOwnerAfterWait {
         _setAllowlistEnabled(enabled);
     }
 
@@ -690,7 +791,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *         already allowed.
      * @param target The contract a session key may call. Must not be address(0).
      */
-    function addAllowedTarget(address target) external onlyOwner {
+    function addAllowedTarget(address target) external onlyOwnerAfterWait {
         _addAllowedTarget(target);
     }
 
@@ -698,7 +799,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      * @notice Adds several targets in one transaction (a real allowlist needs a router plus tokens).
      * @param targets The contracts session keys may call. Each must not be address(0).
      */
-    function addAllowedTargets(address[] calldata targets) external onlyOwner {
+    function addAllowedTargets(address[] calldata targets) external onlyOwnerAfterWait {
         _addAllowedTargets(targets);
     }
 
@@ -759,7 +860,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *      storage slot cannot hold. Takes a uint256 so the ABI is unchanged for callers.
      * @param newMax New ceiling in wei. Must be > 0 and <= type(uint80).max.
      */
-    function setMaxOpGasCost(uint256 newMax) external onlyOwner {
+    function setMaxOpGasCost(uint256 newMax) external onlyOwnerAfterWait {
         if (newMax == 0) revert SessionHandler_InvalidMaxOpGasCost();
         if (newMax > type(uint80).max) revert SessionHandler_MaxOpGasCostTooHigh(newMax, type(uint80).max);
         // Cached before the write: emitting after assigning would report the NEW value as `oldMax`,
@@ -780,7 +881,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *      type(uint80).max, which the storage slot cannot hold.
      * @param newBudget New budget in wei. Must be > 0 and <= type(uint80).max.
      */
-    function setSessionGasBudget(uint256 newBudget) external onlyOwner {
+    function setSessionGasBudget(uint256 newBudget) external onlyOwnerAfterWait {
         if (newBudget == 0) revert SessionHandler_InvalidSessionGasBudget();
         if (newBudget > type(uint80).max) {
             revert SessionHandler_SessionGasBudgetTooHigh(newBudget, type(uint80).max);
@@ -842,7 +943,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      * @param validUntil Unix timestamp the key expires at. Must be in the future and no further out
      *                   than {MAX_SESSION_TTL}.
      */
-    function addSession(bytes32 qx, bytes32 qy, uint48 validUntil) external onlyOwner {
+    function addSession(bytes32 qx, bytes32 qy, uint48 validUntil) external onlyOwnerAfterWait {
         _grantSession(qx, qy, validUntil);
     }
 
@@ -855,7 +956,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *      trusted. An expired key that is still listed is removable like any other.
      * @param keyId {sessionKeyId} of the key to remove.
      */
-    function removeSession(bytes32 keyId) external onlyOwner {
+    function removeSession(bytes32 keyId) external onlyOwnerAfterWait {
         if (!_sessionKeys.remove(keyId)) revert SessionHandler_UnknownSessionKey(keyId);
         delete sessionValidUntil[keyId];
         emit SessionRemoved(keyId);
@@ -867,7 +968,7 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      * @dev Bounded by {MAX_SESSION_KEYS}. Walks from the end of the list so every removal pops the
      *      last entry and no other entry is moved.
      */
-    function removeAllSessions() external onlyOwner {
+    function removeAllSessions() external onlyOwnerAfterWait {
         for (uint256 i = _sessionKeys.length(); i > 0; --i) {
             bytes32 keyId = _sessionKeys.at(i - 1);
             _sessionKeys.remove(keyId);
@@ -1118,9 +1219,13 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
         if (signature.length == 65) {
             (address signer, ECDSA.RecoverError err,) =
                 ECDSA.tryRecoverCalldata(MessageHashUtils.toEthSignedMessageHash(hash), signature);
-            // The owner is authorized unconditionally and carries no validity window. Any other
-            // 65-byte signer is nobody: a session key is a passkey now, never an ECDSA address.
-            if (err == ECDSA.RecoverError.NoError && signer == owner()) {
+            // The owner carries no validity window. Any other 65-byte signer is nobody: a session key
+            // is a passkey now, never an ECDSA address. While owner-key protection is on the owner's
+            // UserOps are refused too: one would run `execute` through the EntryPoint, a path the
+            // guard never sees, so a stolen owner key could skip the wait. The owner acts by direct
+            // call instead. (The guard's slot is keyed by this wallet, so reading it in validation
+            // stays within ERC-7562's storage rules.)
+            if (err == ECDSA.RecoverError.NoError && signer == owner() && !OWNER_GUARD.isOn(address(this))) {
                 return (ERC4337Utils.SIG_VALIDATION_SUCCESS, true);
             }
             return (ERC4337Utils.SIG_VALIDATION_FAILED, false);
@@ -1265,23 +1370,45 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
         uint48 opDeadline = uint48(nonce >> 208);
         if (opDeadline == 0) return ERC4337Utils.SIG_VALIDATION_FAILED;
 
+        uint48 validUntil = _passkeyValidUntil(hash, signature);
+        if (validUntil == 0) return ERC4337Utils.SIG_VALIDATION_FAILED;
+        return ERC4337Utils.packValidationData(true, 0, opDeadline < validUntil ? opDeadline : validUntil);
+    }
+
+    /**
+     * @notice Whether `signature` (`qx || qy || assertion`, as in a passkey's UserOp) is an assertion
+     *         over `hash`, made with user verification by a passkey this wallet holds, before that key's
+     *         deadline. {OWNER_GUARD} asks it, so a passkey can cancel, freeze or approve there.
+     * @dev The same checks a passkey's UserOp gets (see {_authenticatePasskey}), with the key's deadline
+     *      compared here rather than handed to the EntryPoint. Never reverts on a bad signature. The
+     *      guard signs only EIP-712 digests of its own, which no UserOp hash can equal, so a signature
+     *      made for one can't be used for the other.
+     */
+    function isPasskeySignature(bytes32 hash, bytes calldata signature) external view returns (bool) {
+        if (signature.length < _MIN_PASSKEY_SIGNATURE) return false;
+        uint48 validUntil = _passkeyValidUntil(hash, signature);
+        return validUntil != 0 && block.timestamp <= validUntil;
+    }
+
+    /**
+     * @dev The deadline of the passkey that made `signature` over `hash`, or 0 when the signature is not
+     *      a valid one by a key this wallet holds. The deadline itself is not compared with the clock.
+     *      Shared by {_authenticatePasskey} and {isPasskeySignature}, so both judge a passkey alike.
+     *      `signature` must be at least {_MIN_PASSKEY_SIGNATURE} bytes; both callers check.
+     */
+    function _passkeyValidUntil(bytes32 hash, bytes calldata signature) private view returns (uint48 validUntil) {
         bytes32 qx = bytes32(signature[0x00:0x20]);
         bytes32 qy = bytes32(signature[0x20:0x40]);
-        uint48 validUntil = sessionValidUntil[sessionKeyId(qx, qy)];
-        if (validUntil == 0) return ERC4337Utils.SIG_VALIDATION_FAILED;
+        validUntil = sessionValidUntil[sessionKeyId(qx, qy)];
+        if (validUntil == 0) return 0;
 
         (bool decoded, WebAuthnNative.WebAuthnAuth calldata auth) = WebAuthnNative.tryDecodeAuth(signature[0x40:]);
-        if (!decoded) return ERC4337Utils.SIG_VALIDATION_FAILED;
+        if (!decoded) return 0;
 
         uint256 clientDataLength = bytes(auth.clientDataJSON).length;
-        if (auth.challengeIndex >= clientDataLength || auth.typeIndex >= clientDataLength) {
-            return ERC4337Utils.SIG_VALIDATION_FAILED;
-        }
+        if (auth.challengeIndex >= clientDataLength || auth.typeIndex >= clientDataLength) return 0;
 
-        if (!WebAuthnNative.verify(abi.encodePacked(hash), auth, qx, qy, true)) {
-            return ERC4337Utils.SIG_VALIDATION_FAILED;
-        }
-        return ERC4337Utils.packValidationData(true, 0, opDeadline < validUntil ? opDeadline : validUntil);
+        if (!WebAuthnNative.verify(abi.encodePacked(hash), auth, qx, qy, true)) return 0;
     }
 
     /**
@@ -1350,9 +1477,16 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
      *      batch (a listed factory deploying to it) is called without being listed. Harmless for what
      *      the list guards: the new code acts as itself, so nothing it does is recorded against this
      *      account. Closing it would mean re-checking inside OpenZeppelin's execution loop.
+     * @dev {OWNER_GUARD} is on the denylist because it keys a wallet by msg.sender: a call from this
+     *      account could use up (or, while protection is off, set up) the account's own protection.
+     *      A passkey, an agent or an executor must never reach it -- turning protection on with a
+     *      guardian of an attacker's choosing would be as bad as turning it off.
      */
     function _requireUnrestrictedTarget(address target) internal view {
-        if (target == address(this) || target == address(SH_MODULE) || target == ENTRY_POINT) {
+        if (
+            target == address(this) || target == address(SH_MODULE) || target == ENTRY_POINT
+                || target == address(OWNER_GUARD)
+        ) {
             revert SessionHandler_SessionRestrictedTarget(target);
         }
         if (sessionAllowlistEnabled && target.code.length != 0 && !_sessionTargets.contains(target)) {
@@ -1438,22 +1572,30 @@ contract SessionHandler is AccountERC7579Hooked, OwnableUpgradeable, Pausable {
                            OWNER-ONLY FUNCTIONS
     //////////////////////////////////////////////////////////////*/
 
+    /// @notice Stops every {execute} and {executeFromExecutor} (the owner's own included) and every
+    ///         UserOp. A brake: it never waits for {OWNER_GUARD}. {unpause} does.
     function pause() external onlyOwner {
         _pause();
     }
 
-    function unpause() external onlyOwner {
+    function unpause() external onlyOwnerAfterWait {
         _unpause();
     }
 
     /**
      * @notice Withdraws ERC20 tokens or native ETH from the wallet to a recipient chosen by the owner.
+     * @dev With owner-key protection on, {OWNER_GUARD} decides before anything moves: up to the wallet's
+     *      no-wait share of this token's balance per day goes at once, and anything more must have
+     *      waited in the guard's queue or carry a second key's approval. The share is of each token's
+     *      own balance, so it works for every token without a price. Off, it changes nothing.
      * @param token  ERC20 token address to withdraw, or address(0) for native ETH.
      * @param amount Amount to withdraw in the token's base units.
      * @param to     Recipient address for the withdrawn funds.
      */
     function withdraw(address token, uint256 amount, address to) external onlyOwner {
         if (to == address(0)) revert SessionHandler_InvalidRecipient();
+        // Before the transfer: the guard records the withdrawal against the allowance first.
+        OWNER_GUARD.checkWithdraw(token, amount, msg.data);
         if (token != address(0)) {
             if (IERC20(token).balanceOf(address(this)) < amount) revert SessionHandler_NotEnoughBalance();
             SafeERC20.safeTransfer(IERC20(token), to, amount);

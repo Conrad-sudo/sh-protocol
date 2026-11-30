@@ -55,6 +55,7 @@ from db import (
     get_all_contacts,
     get_custom_tokens,
     get_first_wallet_tx_hash,
+    get_guard_entry,
     get_history_sync,
     get_json,
     get_lp_tokens,
@@ -63,6 +64,7 @@ from db import (
     get_pending_transactions,
     get_supported_token_by_address,
     get_supported_tokens_by_chain_id,
+    get_transaction_by_hash,
     get_unread_movement_rows,
     get_user_by_id,
     get_wallet_tx_hashes,
@@ -70,6 +72,7 @@ from db import (
     save_movements,
     settle_transaction,
 )
+from owner_guard import KIND_NAMES, guard_contract, split_approval
 from passkey import key_id
 from tx_movements import Moved
 
@@ -269,7 +272,16 @@ def describe_wallet_tx(w3: Web3, user_id: int, chain_id: int, wallet, tx) -> str
         data = bytes.fromhex(data.removeprefix("0x"))
     if not data:
         return f"Add {_amount(tx['value'], 18)} {native} to the wallet"
+    # A call sent with a second key's approval on the end (owner_guard.attach_approval) reads like the
+    # same call sent after its wait, and says who approved it.
+    call, kind = split_approval(data)
+    described = _describe_wallet_call(w3, user_id, chain_id, wallet, call)
+    return described + (f" (approved by your {KIND_NAMES.get(kind, 'second key')})" if kind else "")
 
+
+def _describe_wallet_call(w3: Web3, user_id: int, chain_id: int, wallet, data: bytes) -> str:
+    """describe_wallet_tx for plain calldata: what one call to the wallet does."""
+    native = _native(chain_id)
     try:
         fn, args = wallet.decode_function_input(data)
     except ValueError:
@@ -319,7 +331,214 @@ def describe_wallet_tx(w3: Web3, user_id: int, chain_id: int, wallet, tx) -> str
         return f"Set the network fee cap to {_amount(args['newMax'], 18)} {native}"
     if name == "setSessionGasBudget":
         return f"Set the daily network fee budget to {_amount(args['newBudget'], 18)} {native}"
+    # The owner changes that can hand the wallet over, or open it up, worded plainly: a thief with the
+    # owner key queues one of these, and the alert must say what it does (guard_watch).
+    if name == "transferOwnership":
+        return f"Hand the wallet to {_who(user_id, args['newOwner'])}"
+    if name == "renounceOwnership":
+        return "Give up ownership of the wallet: nobody could ever change its settings again"
+    if name == "installModule":
+        return f"Install module {_short(args['module'])} on the wallet"
+    if name == "uninstallModule":
+        return f"Uninstall module {_short(args['module'])} from the wallet"
+    if name == "enableAllowList":
+        return f"Turn on the contract allowlist with {_plural(len(args['targets']), 'contract')}"
+    if name == "toggleAllowList":
+        return "Turn the contract allowlist on" if args["enabled"] else "Turn the contract allowlist off"
+    if name == "addAllowedTarget":
+        return f"Let the assistant call {_spender(chain_id, args['target'])}"
+    if name == "addAllowedTargets":
+        return f"Let the assistant call {_plural(len(args['targets']), 'more contract')}"
+    if name == "removeAllowedTarget":
+        return f"Stop the assistant calling {_spender(chain_id, args['target'])}"
+    if name == "execute":
+        return _describe_owner_execute(w3, user_id, chain_id, args["executionCalldata"])
     return f"Call {name} on your wallet"
+
+
+def _describe_owner_execute(w3: Web3, user_id: int, chain_id: int, execution: bytes) -> str:
+    """
+    The owner's direct `execute`, single mode: `target (20) || value (32) || data`. A batch, or an
+    encoding that doesn't fit, says only that the wallet runs a call.
+    """
+    execution = bytes(execution)
+    if len(execution) < 52:
+        return "Make your wallet run a batch of calls"
+    target = Web3.to_checksum_address(execution[:20])
+    value = int.from_bytes(execution[20:52], "big")
+    data = execution[52:]
+    if not data:
+        return f"Send {_amount(value, 18)} {_native(chain_id)} from the wallet to {_who(user_id, target)}"
+    if data[:4] == bytes.fromhex("a9059cbb") and len(data) >= 68:   # transfer(address,uint256)
+        ticker, decimals = _token(w3, user_id, chain_id, target)
+        to = Web3.to_checksum_address(data[16:36])
+        amount = int.from_bytes(data[36:68], "big")
+        shown = _amount(amount, decimals) if decimals is not None else f"{amount} units of"
+        return f"Send {shown} {ticker} from the wallet to {_who(user_id, to)}"
+    with_value = f", sending {_amount(value, 18)} {_native(chain_id)}" if value else ""
+    return f"Make your wallet call {_spender(chain_id, target)}{with_value}"
+
+
+# ── Owner-key protection (OwnerGuard) ─────────────────────────────────────────
+
+_AGENT_MODULE_ABI_PATH = "./out/AgentModule.sol/AgentModule.json"
+_RECURRING_MODULE_ABI_PATH = "./out/RecurringPaymentModule.sol/RecurringPaymentModule.json"
+
+
+def _decode_with(w3: Web3, abi_path: str, data: bytes):
+    """(function name, args) for `data` under one of the modules' ABIs, or None."""
+    try:
+        fn, args = w3.eth.contract(abi=get_json(abi_path)["abi"]).decode_function_input(bytes(data))
+    except Exception:  # noqa: BLE001 -- not one of this module's functions, or no build
+        return None
+    return fn.fn_name, args
+
+
+def _date(when: int) -> str:
+    return time.strftime("%d %b %Y, %H:%M UTC", time.gmtime(when))
+
+
+def describe_wait(seconds: int) -> str:
+    """A wait in words: "2 days", "36 hours"."""
+    if seconds % 86_400 == 0:
+        return _plural(seconds // 86_400, "day")
+    if seconds % 3_600 == 0:
+        return _plural(seconds // 3_600, "hour")
+    return _plural(max(1, round(seconds / 60)), "minute")
+
+
+def describe_share(bps: int) -> str:
+    """A no-wait share in words."""
+    if bps == 0:
+        return "every withdrawal waits"
+    percent = format((Decimal(bps) / 100).normalize(), "f")
+    return f"your owner key alone may withdraw {percent}% of each token a day"
+
+
+def describe_guarded_call(
+    w3: Web3, user_id: int, chain_id: int, wallet, guard_address: str, target: str, data: bytes
+) -> str:
+    """
+    What one owner call does, wherever it runs: on the wallet, on one of its modules (an agent, a
+    recurring payment) or on the guard itself (its settings). What a queued change, an approval or
+    an alert is described as.
+
+    @param wallet  The user's SessionHandler, bound (its ABI decodes the wallet's calls).
+    """
+    target = Web3.to_checksum_address(target)
+    data = bytes(data)
+    if target == wallet.address:
+        return _describe_wallet_call(w3, user_id, chain_id, wallet, data)
+    if target == Web3.to_checksum_address(guard_address):
+        return _describe_guard_setting(w3, user_id, chain_id, guard_address, data)
+    decoded = _decode_with(w3, _AGENT_MODULE_ABI_PATH, data)
+    if decoded and decoded[0] in ("addAgent", "updateAgent"):
+        name, args = decoded
+        verb = "Add trading agent" if name == "addAgent" else "Change trading agent"
+        return (
+            f"{verb} {_short(args['agent'])}: {_usd(args['limitUsd'])} a period, until {_date(args['validUntil'])}"
+        )
+    decoded = _decode_with(w3, _RECURRING_MODULE_ABI_PATH, data)
+    if decoded and decoded[0] == "createSchedule":
+        args = decoded[1]
+        ticker, decimals = _token(w3, user_id, chain_id, args["token"])
+        amount = _amount(args["amount"], decimals) if decimals is not None else f"{args['amount']} units of"
+        return f"Pay {amount} {ticker} to {_who(user_id, args['recipient'])} every {_window(args['interval'])}"
+    return f"Call {_short(target)} from your owner address"
+
+
+def _describe_guard_setting(w3: Web3, user_id: int, chain_id: int, guard_address: str, data: bytes) -> str:
+    """One of the guard's own owner functions, by its calldata."""
+    try:
+        fn, args = guard_contract(w3, guard_address).decode_function_input(data)
+    except ValueError:
+        return "Change your theft protection"
+    name = fn.fn_name
+    if name == "setGuardian":
+        if int(args["guardian"], 16) == 0:
+            return "Remove your guardian"
+        return f"Make {_who(user_id, args['guardian'])} your guardian"
+    if name == "setWait":
+        return f"Make owner changes wait {describe_wait(args['waitSeconds'])}"
+    if name == "setNoWaitBps":
+        share = describe_share(args["noWaitBps"])
+        return f"Change the no-wait share: {share}"
+    if name == "unfreeze":
+        return "Unfreeze the wallet"
+    if name == "cancelTurnOff":
+        return "Call off turning theft protection off"
+    if name == "turnOff":
+        return "Turn theft protection off"
+    if name == "requestTurnOff":
+        return "Ask to turn theft protection off in 30 days"
+    return f"Call {name} on your theft protection"
+
+
+def describe_guard_tx(w3: Web3, user_id: int, chain_id: int, wallet, guard_address: str, tx) -> str:
+    """
+    What a transaction sent to the guard does, in one line, read from its own calldata. Queued changes
+    are named from the change itself; cancelling one, from what was queued (db.guard_entries).
+    """
+    data = tx.get("input") or b""
+    if isinstance(data, str):
+        data = bytes.fromhex(data.removeprefix("0x"))
+    call, kind = split_approval(data)
+    approved = f" (approved by your {KIND_NAMES.get(kind, 'second key')})" if kind else ""
+    try:
+        fn, args = guard_contract(w3, guard_address).decode_function_input(call)
+    except ValueError:
+        return "Call your theft protection"
+    name = fn.fn_name
+    if name == "queue":
+        inner = describe_guarded_call(w3, user_id, chain_id, wallet, guard_address, args["target"], args["data"])
+        return f"Queue: {inner}"
+    if name in ("cancel", "cancelSigned"):
+        entry = get_guard_entry(chain_id, "0x" + bytes(args["id"]).hex())
+        if entry is None:
+            return "Cancel a waiting change"
+        inner = describe_guarded_call(
+            w3, user_id, chain_id, wallet, guard_address, entry["target"], bytes.fromhex(entry["data"][2:])
+        )
+        return f"Cancel the waiting change: {inner}"
+    if name in ("freeze", "freezeSigned"):
+        return "Freeze the wallet"
+    if name == "recover":
+        return f"Recover the wallet: hand it to {_who(user_id, args['newOwner'])}"
+    return _describe_guard_setting(w3, user_id, chain_id, guard_address, call) + approved
+
+
+@_best_effort
+def record_guard_tx(
+    w3: Web3, user_id: int, chain_id: int, wallet, guard_address: str, tx_hash: str, receipt=None,
+    source: str = "owner",
+):
+    """
+    Records a transaction sent to the wallet's guard -- queueing a change, a setting, a freeze -- or
+    settles the row already recorded for it. As record_owner_tx, idempotent and best effort, and only
+    for a transaction actually sent to `guard_address`.
+
+    @param source  'owner' for one the user's own wallet signed; 'guard' for anyone else's -- the
+                   guardian's, a second key's sent from another wallet, one seen on chain (guard_watch).
+    """
+    tx_hash = _hex(tx_hash)
+    existing = get_transaction_by_hash(user_id, chain_id, tx_hash)
+    if existing and (existing["status"] != "pending" or receipt is None):
+        return
+    status, mined_at = _outcome(w3, receipt)
+    if existing:
+        settle_transaction(existing["id"], status, mined_at=mined_at)
+        return
+    try:
+        tx = w3.eth.get_transaction(tx_hash)
+    except TransactionNotFound:
+        return
+    if tx["to"] is None or Web3.to_checksum_address(tx["to"]) != Web3.to_checksum_address(guard_address):
+        return
+    action = describe_guard_tx(w3, user_id, chain_id, wallet, guard_address, tx)
+    add_transaction(
+        user_id, chain_id, wallet.address, source, action, status, tx_hash=tx_hash, mined_at=mined_at,
+        direction="none", movements=[],
+    )
 
 
 def _device(user_id: int, passkey_id: str) -> str:

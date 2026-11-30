@@ -114,7 +114,7 @@ contract SHProtocolTest is Test {
         watched[1] = address(dai);
         vm.prank(owner);
         wallet =
-            SessionHandler(payable(factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0))));
+            SessionHandler(payable(factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)))));
 
         harness = new SpendingLimitModuleHarness(address(feeRegistry), address(module.PAYEE_GUARD()));
         spender = new MockSpender();
@@ -184,12 +184,13 @@ contract SHProtocolTest is Test {
         SHFactory bareFactory = new SHFactory(
             address(this),
             address(bareRegistry),
-            SessionHandler.GasCeilings({maxOpGasCost: config.maxOpGasCost, sessionGasBudget: config.sessionGasBudget})
+            SessionHandler.GasCeilings({maxOpGasCost: config.maxOpGasCost, sessionGasBudget: config.sessionGasBudget}),
+            factory.OWNER_GUARD()
         );
 
         address[] memory watched = new address[](0);
         vm.expectRevert(SHFactory.SHFactory_SpendingLimitModuleNotSet.selector);
-        bareFactory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0));
+        bareFactory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)));
     }
 
     /// @dev The executor is required too: with the hook set but no RecurringPaymentModule, the
@@ -210,12 +211,13 @@ contract SHProtocolTest is Test {
         SHFactory bareFactory = new SHFactory(
             address(this),
             address(bareRegistry),
-            SessionHandler.GasCeilings({maxOpGasCost: config.maxOpGasCost, sessionGasBudget: config.sessionGasBudget})
+            SessionHandler.GasCeilings({maxOpGasCost: config.maxOpGasCost, sessionGasBudget: config.sessionGasBudget}),
+            factory.OWNER_GUARD()
         );
 
         address[] memory watched = new address[](0);
         vm.expectRevert(SHFactory.SHFactory_RecurringPaymentModuleNotSet.selector);
-        bareFactory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0));
+        bareFactory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)));
     }
 
     /// @dev Every wallet comes with the recurring-payment executor installed, alongside the hook.
@@ -245,12 +247,13 @@ contract SHProtocolTest is Test {
         SHFactory bareFactory = new SHFactory(
             address(this),
             address(bareRegistry),
-            SessionHandler.GasCeilings({maxOpGasCost: config.maxOpGasCost, sessionGasBudget: config.sessionGasBudget})
+            SessionHandler.GasCeilings({maxOpGasCost: config.maxOpGasCost, sessionGasBudget: config.sessionGasBudget}),
+            factory.OWNER_GUARD()
         );
 
         address[] memory watched = new address[](0);
         vm.expectRevert(SHFactory.SHFactory_AgentModuleNotSet.selector);
-        bareFactory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0));
+        bareFactory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)));
     }
 
     /// @dev Every wallet comes with the agent validator installed, holding no agents.
@@ -281,7 +284,7 @@ contract SHProtocolTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(SpendingLimitModule.SpendingLimitModule_TokenNotPriced.selector, address(unpriced))
         );
-        factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0));
+        factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)));
     }
 
     /// @dev Every token NetworkConfig names must reach the oracle. DeploySHProtocol lists them by
@@ -300,13 +303,13 @@ contract SHProtocolTest is Test {
 
         // The failure users actually saw: a wallet watching all of them deploys.
         vm.prank(owner);
-        factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0));
+        factory.deployWallet(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)));
     }
 
     function test_deployWallet_revertsOnZeroWindow() public {
         address[] memory watched = new address[](0);
         vm.expectRevert(SpendingLimitModule.SpendingLimitModule_InvalidWindowDuration.selector);
-        factory.deployWallet(DAILY_LIMIT, 0, watched, true, bytes32(0), bytes32(0), 0, new address[](0));
+        factory.deployWallet(DAILY_LIMIT, 0, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)));
     }
 
     function test_initialize_cannotRerun() public {
@@ -327,7 +330,10 @@ contract SHProtocolTest is Test {
                 sessionKeyX: bytes32(0),
                 sessionKeyY: bytes32(0),
                 sessionKeyValidUntil: 0,
-                trustedSpenders: new address[](0)
+                trustedSpenders: new address[](0),
+                waitSeconds: 0,
+                noWaitBps: 0,
+                guardian: address(0)
             })
         );
     }
@@ -337,7 +343,7 @@ contract SHProtocolTest is Test {
         vm.deal(kani, 1 ether);
         vm.prank(kani);
         address funded =
-            factory.deployWallet{value: 1 ether}(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0));
+            factory.deployWallet{value: 1 ether}(DAILY_LIMIT, WINDOW, watched, true, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0)));
         assertEq(funded.balance, 1 ether);
     }
 
@@ -356,7 +362,8 @@ contract SHProtocolTest is Test {
         return SessionHandler(
             payable(
                 factory.deployWallet(
-                    DAILY_LIMIT, WINDOW, new address[](0), true, key.qx, key.qy, _sessionDeadline(), spenders
+                    DAILY_LIMIT, WINDOW, new address[](0), true, key.qx, key.qy, _sessionDeadline(), spenders,
+                    SHFactory.Protection(0, 0, address(0))
                 )
             )
         );
@@ -401,18 +408,18 @@ contract SHProtocolTest is Test {
         // Not a point on the curve.
         vm.prank(kani);
         vm.expectRevert(SessionHandler.SessionHandler_InvalidSessionKey.selector);
-        factory.deployWallet(DAILY_LIMIT, WINDOW, new address[](0), true, key.qx, bytes32(uint256(key.qy) ^ 1), _sessionDeadline(), new address[](0));
+        factory.deployWallet(DAILY_LIMIT, WINDOW, new address[](0), true, key.qx, bytes32(uint256(key.qy) ^ 1), _sessionDeadline(), new address[](0), SHFactory.Protection(0, 0, address(0)));
 
         // One coordinate zero is NOT the owner-only sentinel: it is judged by the curve and refused.
         vm.prank(kani);
         vm.expectRevert(SessionHandler.SessionHandler_InvalidSessionKey.selector);
-        factory.deployWallet(DAILY_LIMIT, WINDOW, new address[](0), true, bytes32(0), bytes32(uint256(1)), _sessionDeadline(), new address[](0));
+        factory.deployWallet(DAILY_LIMIT, WINDOW, new address[](0), true, bytes32(0), bytes32(uint256(1)), _sessionDeadline(), new address[](0), SHFactory.Protection(0, 0, address(0)));
 
         // A deadline in the past.
         uint48 past = uint48(block.timestamp);
         vm.prank(kani);
         vm.expectRevert(abi.encodeWithSelector(SessionHandler.SessionHandler_SessionExpiryInPast.selector, past));
-        factory.deployWallet(DAILY_LIMIT, WINDOW, new address[](0), true, key.qx, key.qy, past, new address[](0));
+        factory.deployWallet(DAILY_LIMIT, WINDOW, new address[](0), true, key.qx, key.qy, past, new address[](0), SHFactory.Protection(0, 0, address(0)));
 
         // A deadline beyond the longest life a key may have. (The read is hoisted above the prank: a
         // call inside expectRevert's arguments would use the prank up.)
@@ -420,7 +427,7 @@ contract SHProtocolTest is Test {
         uint48 tooFar = uint48(block.timestamp) + maxTtl + 1;
         vm.prank(kani);
         vm.expectRevert(abi.encodeWithSelector(SessionHandler.SessionHandler_SessionTtlTooLong.selector, tooFar, maxTtl));
-        factory.deployWallet(DAILY_LIMIT, WINDOW, new address[](0), true, key.qx, key.qy, tooFar, new address[](0));
+        factory.deployWallet(DAILY_LIMIT, WINDOW, new address[](0), true, key.qx, key.qy, tooFar, new address[](0), SHFactory.Protection(0, 0, address(0)));
 
         assertEq(factory.deployCount(kani), 0, "a refused deploy consumed no wallet");
     }

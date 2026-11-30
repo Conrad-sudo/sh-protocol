@@ -23,6 +23,7 @@ import routes.catalog
 import routes.chat
 import routes.contacts
 import routes.deploy
+import routes.guard
 import routes.history
 import routes.oauth
 import routes.owner
@@ -113,6 +114,7 @@ app.include_router(routes.owner.router)
 app.include_router(routes.allowlist.router)
 app.include_router(routes.recurring.router)
 app.include_router(routes.agents.router)
+app.include_router(routes.guard.router)
 app.include_router(routes.passkeys.router)
 app.include_router(routes.access_tokens.router)
 app.include_router(routes.sign.router)

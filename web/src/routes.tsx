@@ -30,6 +30,8 @@ export const routes: RouteObject[] = [
             path: 'privacy',
             lazy: async () => ({ Component: (await import('./pages/legal/PrivacyPage')).PrivacyPage }),
           },
+          // A theft-protection alert's link: it reads the chain itself, with no sign-in (pages/GuardPage.tsx).
+          { path: 'guard', lazy: async () => ({ Component: (await import('./pages/GuardPage')).GuardPage }) },
         ],
       },
       {

@@ -11,6 +11,12 @@ import {
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {OwnerGuard} from "./OwnerGuard.sol";
+
+/// @dev The one thing this module asks a wallet beyond ERC-7579 and Ownable: which OwnerGuard it uses.
+interface IOwnerGuarded {
+    function OWNER_GUARD() external view returns (OwnerGuard);
+}
 
 /**
  * @title RecurringPaymentModule
@@ -30,6 +36,8 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
  *          anything it routes through `execute` arrives here with msg.sender == the wallet, which is
  *          never the owner -- a key can neither create a schedule (which would keep paying after the
  *          key expires) nor cancel one. A wallet that owns itself is refused for the same reason.
+ *          With the wallet's owner-key protection on, {createSchedule} also waits in its OwnerGuard
+ *          queue (or carries a second key's approval); {cancelSchedule} never does.
  *        - {run}: anyone. The schedule fixes the token, recipient, amount and timing, and {run} only
  *          pays what is due, so the caller chooses nothing but the moment -- and only within the due
  *          window. A stranger calling it early pays nothing; calling it on time pays what the owner
@@ -204,6 +212,11 @@ contract RecurringPaymentModule is IERC7579Module {
         uint48 end
     ) external returns (uint256 id) {
         _requireOwner(account);
+        // With the wallet's owner-key protection on, a new schedule must have waited in the wallet's
+        // OwnerGuard queue (this module as its target), or carry a second key's approval: a schedule
+        // keeps paying, so a stolen owner key must not set one up at once. A no-op without protection.
+        // {cancelSchedule} never waits.
+        IOwnerGuarded(account).OWNER_GUARD().check(account, msg.data);
         if (!IERC7579ModuleConfig(account).isModuleInstalled(MODULE_TYPE_EXECUTOR, address(this), "")) {
             revert RecurringPayment_NotInstalled(account);
         }

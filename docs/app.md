@@ -28,7 +28,9 @@ app/
 ├── tx_history.py          ← The History tab's record: every transaction on the wallet, Mitfah's and outside it, kept apart from the chat
 ├── tx_movements.py        ← What each transaction moved in or out of the wallet, for the History tab's filters
 ├── recurring.py           ← Recurring payments: each wallet's schedules read off its RecurringPaymentModule, worded like History
-├── keeper.py              ← The keeper process (`make keeper`): pays each recurring payment when it falls due, and reports agents' trades made outside Mitfah
+├── keeper.py              ← The keeper process (`make keeper`): pays each recurring payment when it falls due, reports agents' trades made outside Mitfah, and reads the owner guard's events
+├── owner_guard.py         ← Theft protection for the owner key (OwnerGuard), in the guard's language: settings, the approval footer, entry ids, what a second key signs, the recovery consent, refusals
+├── guard_watch.py         ← Every guard event recorded and told to the owner (Telegram links to cancel or freeze); the account following a recovery
 ├── agent_ops.py           ← A trading agent's op as AgentModule reads it: nonce key, call data, 95-byte signature, EIP-712 message
 ├── agents.py              ← Trading agents read from the chain, their names, the keeper's look at their spend
 ├── agent_trades.py        ← An agent's trade through Mitfah: prepared and frozen, its signature checked, sent once, settled
@@ -41,7 +43,7 @@ app/
 ├── chat_memory.py         ← The agent's conversations: a LangGraph checkpointer on wallet-chat.db, a connection per thread
 ├── auth.py                ← SIWE sign-in, JWTs, the EIP-712 signature that adds a contact
 ├── api.py                 ← FastAPI app — what the web app in web/ talks to; builds the app and includes routes/
-├── routes/                ← The API's routers, one per area; routes/deps.py holds what they share (routes/oauth.py: AI apps' sign-in; routes/access_tokens.py: personal access tokens; routes/agents.py: the owner's trading agents)
+├── routes/                ← The API's routers, one per area; routes/deps.py holds what they share (routes/oauth.py: AI apps' sign-in; routes/access_tokens.py: personal access tokens; routes/agents.py: the owner's trading agents; routes/owner_tx.py: every owner transaction, answered with a `guard` block when theft protection holds it back; routes/guard.py: theft protection)
 ├── mcp_server.py          ← MCP for AI apps at /mcp (Claude, Claude Code, ChatGPT): the token check in front of the SDK, and get_account
 ├── mcp_tools.py           ← The wallet's tools as AI apps see them: each wrapped with a `network`, its own thread pool, a per-app rate limit
 ├── mcp_auth.py            ← How AI apps sign in: codes with PKCE, access and refresh tokens, rotation, revocation
@@ -77,6 +79,8 @@ app/
     ├── test_mcp.py        ← AI apps' sign-in (known list, Allow page, codes, tokens, refresh reuse, revocation), /mcp, connected apps, passkey sign-in, personal access tokens (make mcp-test)
     ├── test_mcp_fork.py   ← AI apps end to end against the RUNNING API and a fork: OAuth, reads, quote, link approved by a soft passkey, confirmed; a personal token; a trading agent; a passkey stopping one (make mcp-e2e)
     ├── test_chat_memory.py ← The conversation store: a turn saved once as it ends, many at once on their own threads, two processes on one file (make chat-memory-test)
+    ├── test_owner_guard.py ← Theft protection offline: the footer, every digest, refusals in words, the waiting list, the alerts, a recovery moving the account only with consent (make owner-guard-test)
+    ├── test_guard_anvil.py ← The same against a real guard on its own plain Anvil: queue, approvals, the no-wait share, cancel/freeze from another wallet, recovery, turn-off (make guard-anvil-test)
     ├── test_e2e_fork.py   ← Full user journey on a fork, Sepolia unless ARGS names another (make e2e-test)
     └── test_agent_smoke.py ← Real agent conversation, checks tool calls (make agent-smoke)
 ```
@@ -109,6 +113,8 @@ api.py ──► routes/ ──► smart_wallet_agent.py, contracts.py, userop.p
            routes/sign.py ──► signing.py ──► bundler.py, passkey.py, db/
                          └──► telegram_notify.py
 deploy_wallet.py ──────────────────────────────────────────────────────────────────────────────► db/
+keeper.py ──► guard_watch.py ──► owner_guard.py, tx_history.py, db/
+api.py ──► routes/guard.py, routes/owner_tx.py ──► owner_guard.py, guard_watch.py
 
 Inside the packages the imports run one way too. tools/: common ← checks ← quoting ← transfers,
 uniswap, positions, erc8004 (positions also takes uniswap's _require_exchange); sending and
@@ -161,7 +167,7 @@ ETH_SENTINEL        = "0x0000000000000000000000000000000000000000"
 
 ## `db/`
 
-The data persistence layer. All SQLite reads and writes go through this package. `db/__init__.py` holds what everything shares (where the database lives, the per-thread connection via `threading.local()`, the cached JSON reads) and re-exports every function from the modules that hold the tables: `schema` (tables and migrations), `seed` (reference data), `chains`, `wallets`, `passkeys` (passkeys, the WebAuthn user handle, registration challenges), `sign_requests` (quotes waiting for a passkey's approval), `tokens`, `contacts`, `users`, `signin` (refresh tokens and nonces) and `transactions`.
+The data persistence layer. All SQLite reads and writes go through this package. `db/__init__.py` holds what everything shares (where the database lives, the per-thread connection via `threading.local()`, the cached JSON reads) and re-exports every function from the modules that hold the tables: `schema` (tables and migrations), `seed` (reference data), `chains`, `wallets`, `passkeys` (passkeys, the WebAuthn user handle, registration challenges), `sign_requests` (quotes waiting for a passkey's approval), `tokens`, `contacts`, `users`, `signin` (refresh tokens and nonces), `transactions` and `guard` (theft protection: events, the waiting list, the watcher's place, recovery claims).
 
 **A failed write is rolled back at once (2026-10-21).** An INSERT or UPDATE that fails a UNIQUE check leaves the thread's write transaction open, and SQLite has one write lock: every other thread's write would wait out `busy_timeout` and fail "database is locked". So each place that turns an `IntegrityError` into an answer (`save_passkey`, `create_user`, `link_telegram`, `save_custom_token`) calls `rollback()` first. Any new one must too.
 
@@ -254,7 +260,9 @@ CREATE TABLE transactions (
     wallet TEXT NOT NULL,
     source TEXT NOT NULL,                       -- 'assistant' (session-key UserOp), 'app' (the same, quoted by an
                                                 --   AI app over MCP), 'owner' (signed in the browser), 'recurring'
-                                                --   (the keeper's payment) or 'outside' (anything else, read from a block explorer)
+                                                --   (the keeper's payment), 'guard' (a transaction to the wallet's OwnerGuard
+                                                --   that isn't the owner's own from the web: the guardian's, a second key's
+                                                --   sent from another wallet, or one the keeper found on chain; migration 15) or 'outside' (anything else, read from a block explorer)
     action TEXT NOT NULL,                       -- written by the server, never by the model, the browser or the explorer
     status TEXT NOT NULL,                       -- 'pending' | 'confirmed' | 'failed' | 'dropped'
     tx_hash TEXT,                               -- NULL only while an assistant op hasn't been seen on chain
@@ -281,6 +289,29 @@ CREATE TABLE history_sync (chain_id INTEGER NOT NULL, wallet TEXT NOT NULL,
     next_block INTEGER,                         -- where the next search starts; NULL until a batch finished
     synced_at INTEGER NOT NULL,                 -- the last run: a wallet is searched at most once a minute
     PRIMARY KEY (chain_id, wallet));
+
+-- Theft protection (migration 15, db/guard.py, guard_watch.py). The chain holds every rule and setting;
+-- these hold only what it can't be asked for.
+-- Each event a wallet's OwnerGuard emitted, one row per log (unique per chain, tx_hash, log_index), from the
+-- keeper's log reads or a receipt the API confirmed. args = the event's arguments as JSON. notified_at: when
+-- the owner was told on Telegram (only the keeper tells, once).
+CREATE TABLE guard_events (id INTEGER PRIMARY KEY AUTOINCREMENT, chain_id INTEGER NOT NULL, account TEXT NOT NULL,
+    event TEXT NOT NULL, args TEXT NOT NULL, tx_hash TEXT NOT NULL, log_index INTEGER NOT NULL, block INTEGER NOT NULL,
+    mined_at INTEGER, seen_at INTEGER NOT NULL, notified_at INTEGER);
+-- Each queued change, from Queued to its end: status 'waiting', then 'used', 'cancelled' or 'void' (a new epoch).
+-- The guard lists nothing, so this is the only way to know what a wallet has waiting. A call can be queued
+-- again under the same id once it expired or was cancelled, so a row is (chain, id, ready_at).
+CREATE TABLE guard_entries (chain_id INTEGER NOT NULL, account TEXT NOT NULL, id TEXT NOT NULL, target TEXT NOT NULL,
+    data TEXT NOT NULL, ready_at INTEGER NOT NULL, queued_tx TEXT NOT NULL, queued_at INTEGER, status TEXT NOT NULL,
+    closed_tx TEXT, PRIMARY KEY (chain_id, id, ready_at));
+-- How far the keeper has read each chain's guard; another guard address starts again from the head.
+CREATE TABLE guard_watch (chain_id INTEGER PRIMARY KEY, guard TEXT NOT NULL, next_block INTEGER NOT NULL);
+-- A new owner's signed consent to take over a recovered wallet's account (owner_guard.recovery_consent_message),
+-- saved by recover/prepare. The account follows a recovery only if one matches (same wallet, account and
+-- new owner, deadline not before the block the recovery mined in).
+CREATE TABLE guard_recovery_claims (id INTEGER PRIMARY KEY AUTOINCREMENT, chain_id INTEGER NOT NULL,
+    account TEXT NOT NULL, user_id INTEGER NOT NULL, new_owner TEXT NOT NULL, deadline INTEGER NOT NULL,
+    issued_at INTEGER NOT NULL, signature TEXT NOT NULL, created_at INTEGER NOT NULL);
 ```
 
 > **Removed with the design overhaul:** the `sessions`, `erc20_selectors`, `uniswapv2_selectors`, and `reputation_registry_selectors` tables. `init_db()` issues `DROP TABLE IF EXISTS` on all four so `make db` migrates an existing `wallet.db`. Per-target session metadata and on-chain selector allowlists no longer exist — there's one global USD cap, read on-chain, and up to five passkeys, each a bare signer within its approval.
@@ -620,7 +651,7 @@ DEFAULT_WATCHED_TICKERS = {                 # tokens metered against the cap, pe
 }
 ```
 
-**`deploy_wallet(user_id, chain_name)`** calls **`SHFactory.deployWallet(DEFAULT_DAILY_LIMIT_USD, DEFAULT_WINDOW_SECS, watched_tokens, True, sessionKeyX, sessionKeyY, session_key_valid_until, trusted_spenders)`** — the first four seed the wallet's spending-cap config (`watched_tokens` is `DEFAULT_WATCHED_TICKERS` resolved to addresses, and the harness always counts the native asset, as its watched lists include WETH/WBNB); the rest make the wallet usable immediately, replacing what used to be two follow-up owner transactions. The passkey's deadline is the harness's own `DEFAULT_SESSION_TTL_SECS` (30 days) from now, shorter than the site's 90 because it counts from the server's clock; the contract refuses anything past `MAX_SESSION_TTL` (90). It decodes `WalletDeployed` and persists the address.
+**`deploy_wallet(user_id, chain_name)`** calls **`SHFactory.deployWallet(DEFAULT_DAILY_LIMIT_USD, DEFAULT_WINDOW_SECS, watched_tokens, True, sessionKeyX, sessionKeyY, session_key_valid_until, trusted_spenders, protection)`** — the first four seed the wallet's spending-cap config (`watched_tokens` is `DEFAULT_WATCHED_TICKERS` resolved to addresses, and the harness always counts the native asset, as its watched lists include WETH/WBNB); the rest make the wallet usable immediately, replacing what used to be two follow-up owner transactions. The passkey's deadline is the harness's own `DEFAULT_SESSION_TTL_SECS` (30 days) from now, shorter than the site's 90 because it counts from the server's clock; the contract refuses anything past `MAX_SESSION_TTL` (90). It decodes `WalletDeployed` and persists the address. `protection` is off unless `HARNESS_GUARD_WAIT_SECS` sets a wait (`harness_protection`): then `HARNESS_GUARD_NO_WAIT_BPS` is the no-wait share and `HARNESS_GUARD_GUARDIAN` the guardian (none: the harness's passkey is the second key).
 
 **The harness's passkey (`harness_passkey`).** The CLI has no browser, so it can't make a real passkey. It approves a `passkey.SoftPasskey` instead: a P-256 key held in software, derived from the deployer's private key, the user and the chain, so any later process (the e2e test, the agent smoke test) can sign as it again with nothing stored. It adds no power: whoever holds that private key already **owns** the wallet. It is filed under the account first (`_register_harness_passkey`, device name "CLI harness (soft passkey)"), as `POST /api/passkeys/register` would, and answers for this server's rp id and first allowed origin, so py_webauthn accepts its approvals like a phone's.
 
@@ -836,6 +867,7 @@ A recurring payment is a schedule on the wallet's **RecurringPaymentModule** (an
 
 1. Every ten minutes (`KEEPER_SYNC_SECS`) it reads each wallet's `scheduleCount` and copies in schedules made outside the app.
 2. For each live schedule due by the chain's latest block time (not this machine's clock; on a fork the two differ), it reads the schedule again, simulates `run()`, and sends it through `tx_sender` (fee bumps, one nonce counter). A paid instalment becomes a History row with source **`recurring`** (direction `out`, its movement written at once) and a Telegram message if the owner linked one. A refusal — over the limit, paused, not enough funds — is kept with its reason and tried again after 5 min, doubling to at most 6 h; the owner is told once per run of refusals. A refused payment stays due and is paid once when it can be: never a backlog.
+3. It reads the chain's `OwnerGuard` logs from where the last pass stopped and tells each owner about every event on their wallet (`guard_watch.watch`; see Theft protection below). A failed log search waits for the next pass and never holds up a payment.
 
 Run exactly one copy (its nonces are counted in-process). The gas it spends comes back through the registry's keeper fee, paid to the treasury; the operator funds the keeper's address from there. `make keeper ARGS=--once` makes one pass and exits; the fork e2e drives `keeper.run_once` directly.
 
@@ -913,6 +945,14 @@ sync_outside(user_id, chain_id, wallet, w3)                              # one w
     The money filters must all hold for ONE movement (one `EXISTS`), so "100 USDC to Sandy" can't
     match 100 ETH to Sandy plus 5 USDC to someone else; with the group in or out, that movement must
     also go that way.
+- **Theft protection** (2026-11-29). An owner call sent with a second key's approval on the end is
+  described from the call without it, plus "(approved by your passkey)" or "(approved by your
+  guardian)". A transaction to the wallet's guard is recorded by `record_guard_tx` and worded by
+  `describe_guard_tx`: a queued change is named from the change itself (`describe_guarded_call`, which
+  also reads the modules' and the guard's own calls: "Queue: Hand the wallet to …", "Make sam your
+  guardian"), a cancel from what was queued (`guard_entries`). Its source is `owner` when the owner's
+  own page confirmed it, else `guard`, shown as "Theft protection". A withdrawal or an approved change
+  is a call to the wallet, listed as any owner call.
 - **Best effort, always.** Every recording function logs and swallows its own errors. By the time
   one runs, the transaction is already on its way, and an exception would turn a payment that went
   through into one that looks failed — the outcome that leads a user to send it twice.
@@ -1216,6 +1256,104 @@ them as "By your agent “name”", and a passkey's stop (source `controls`) as 
 **Database**: migration 13 (`_migrate_agents`) — the `agents` table and `transactions.agent`. The API does
 not migrate on start: run `make db` (or start the keeper) after updating.
 
+## Theft protection for the owner key (2026-11-29/30)
+
+The app's side of `OwnerGuard` (docs/contracts.md; THREAT_MODEL §3.9 and §4.15). A wallet deployed with
+protection makes its owner key wait: an owner change that could move money or loosen a limit runs once
+it was queued on the guard and its wait is over, or at once with a **second key's** approval — the
+guardian's or one of the wallet's passkeys'. A second key alone can cancel what is queued and freeze the
+wallet; the guardian and a passkey together can recover it to a new owner. The chain holds every rule
+and setting; the app builds the transactions, words the guard's answers, keeps a record of what is
+waiting, and alerts the owner. **Mitfah holds no second key and sends no guard transaction**: whichever
+wallet the user connects sends it and pays the gas (the relay that once did, `POST
+/api/wallet/guard/send`, was removed on 2026-11-30 at the user's request).
+
+Files: `owner_guard.py` (the guard's language: settings, the approval footer, entry ids, EIP-712 typed
+data and digests, the recovery consent, refusals read out of a revert; no database, no HTTP),
+`routes/owner_tx.py` (every owner transaction, guard-aware), `routes/guard.py` (the routes below),
+`guard_watch.py` (the record and the alerts), `db/guard.py`, and History's wording in `tx_history.py`.
+
+**Choosing it at deploy.** `POST /api/deploy` takes `protection: {wait_secs, no_wait_bps, guardian}`
+(left out: off). It needs a second key — a guardian, or the passkey approved in the same deploy — and the
+guardian can't be the deployer or the predicted wallet; both are refused before any RPC, as the contract
+would. The harness deploys with `HARNESS_GUARD_*` (see `deploy_wallet.py`). The dashboard read carries
+`protection` (on, wait, share, guardian, frozen), and the withdraw prepare adds
+`guard.no_wait_remaining_base_units` so the drawer can say how much leaves at once.
+
+**Every owner action is guard-aware** (`routes/owner_tx._prepare_owner_tx`, which every owner prepare goes
+through: the wallet's own, AgentModule's, RecurringPaymentModule's, the guard's settings; the module
+callers pass `account=wallet.address`). With protection off it answers `{tx}` as always. When the guard
+would refuse, it answers `{"tx": null, "guard": {...}}` instead: `reason` (`must_wait`, `waiting`,
+`expired`, `frozen`, `needs_approval`, `already_queued`, `turn_off_*`), a plain `message`, the exact
+`target` and `data`, `entry_id`, `wait_secs`, `ready_at`, `ready_for_secs`, `protection`, and — where
+waiting is an option — `queue_tx`, the transaction that queues it. The web then offers Queue it, Approve
+with a passkey, or Approve with your guardian. `owner_guard.refusal_of` reads the reason out of the
+simulation's revert, so nothing is guessed.
+
+**Routes** (`routes/guard.py`; all need a signed-in account, which a passkey sign-in gives too, so a user
+whose owner key is lost can still use them):
+
+| Route | What it does |
+|---|---|
+| `GET /api/wallet/{chain_id}/guard` | `available` (false for a wallet from before the guard), the settings, `turn_off_at`, the waiting `entries` (each with its description, `queued_tx`, `ready_at`, `expires_at`, `ready`, `runs_on` and a `cancel_url`), recent `events` worded as History words them, `limits`, and `freeze_url` |
+| `POST /api/wallet/guard/prepare` | The owner's guard transactions: `queue`, `run` (the owner's call itself, confirmed where that call is confirmed), `set_guardian`, `set_wait`, `set_no_wait`, `unfreeze`, `request_turn_off`, `cancel_turn_off`, `turn_off`. Answers `{tx}` or a guard block |
+| `POST /api/wallet/guard/sign/options` | What a second key signs: `purpose` `approve` (target + data), `cancel` (entry_id), `freeze`, or `recover` (new_owner). Returns `deadline` (30 min, `SIGNATURE_TTL_SECS`), `digest`, `typed_data` for the guardian (`eth_signTypedData_v4`), the `guardian`, and WebAuthn `passkey` options whose challenge is the digest itself. For `recover` also `consent: {message, issued_at}`, and 400 if the new owner already signs in to another account |
+| `POST /api/wallet/guard/approval/attach` | Takes the deadline and a passkey `credential` or a guardian `signature`, checks it against the digest it works out again, and returns `{tx}`: the owner's call with the approval footer on the end, for the owner's wallet to send, plus `approved_by` |
+| `POST /api/wallet/guard/signed/prepare` | A second key's `cancelSigned` / `freezeSigned`, built for `sender` — the wallet the user connected, which **sends it and pays**. A freeze of a frozen wallet is refused |
+| `POST /api/wallet/guard/recover/prepare` | The guardian's `recover`, with the passkey's half and the new owner's consent (`consent_signature`, `consent_issued_at`, required). Checks the consent, the passkey and a simulation, then saves the claim (below) |
+| `POST /api/wallet/guard/confirm` | 202 while pending; then records what the transaction did and answers `{status, tx_hash, recovered, state}`. Only a transaction to this wallet's guard that changed this wallet. History source `owner` if the owner address sent it, else `guard` |
+
+A passkey's signature is checked like any other (`routes.passkeys.verify_assertion`) against a challenge
+the server works out from the request itself; nothing is stored between the two calls, since the guard
+makes each signature single-use and its deadline ends it. The web recomputes every digest itself with
+viem before asking for a signature (`web/src/lib/guard.ts`).
+
+**Recovery moves the account, with the new owner's consent** (2026-11-30). After a `Recovered` event, if
+the wallet's `owner()` is the new owner, the account the wallet is filed under follows it
+(`guard_watch.follow_recovery`): `users.owner_addr` becomes the new owner and every refresh token is
+revoked, a thief's with the rest. Only if:
+
+- the new owner signed the consent before the recovery was built — a plain EIP-191 message naming the
+  site (`passkey.rp_id()`), the chain, the wallet, the new owner and the account, and saying the
+  account's passkeys, contacts and Telegram stay with it (`owner_guard.recovery_consent_message`; an EOA
+  signer only, like SIWE; issued within 30 minutes, with 5 minutes' clock skew allowed);
+- `recover/prepare` saved it as a claim (`guard_recovery_claims`) whose deadline (the recovery
+  signature's) is not before the block the recovery mined in (`db.has_recovery_claim`);
+- the new owner doesn't already sign in to another account. Then nothing moves: it is logged, and the
+  wallet's row is never written over the other account's.
+
+Without a matching claim — a recovery built outside Mitfah — nothing moves and nobody is signed out. Why:
+whoever holds both second keys of their own wallet could otherwise recover it to a stranger's address
+and pull the stranger into an account they still reach by passkey (THREAT_MODEL §4.15).
+
+**The record and the alerts** (`guard_watch.py`). Two ways in, one record: the keeper reads each chain's
+guard logs from where it stopped (`scan`: `GUARD_LOG_BLOCKS` blocks per `eth_getLogs`, at most
+`GUARD_LOG_CHUNKS` searches per pass; 10 × 100 by default, for Alchemy's free tier; a different guard
+address — the protocol redeployed — starts again from the head), and the API records the logs of every
+guard transaction it confirms (`record_receipt`), and of the owner's own confirms — tx, session, agents,
+recurring — (`record_owner_receipt`), so the dashboard shows a change at once. Only wallets Mitfah has
+on file are followed. `db.record_guard_log` records each log once, with what it does to the waiting
+list, in one transaction: `Queued` adds an entry, `EntryUsed` and `Cancelled` end it, `Approved` ends any
+queued copy of the same call (the guard leaves it on chain, where it could otherwise run a second time),
+and a new epoch (`Frozen`, `Unfrozen`, `Recovered`, `ProtectionOff`) voids them all. Then the keeper alone
+tells the owner on Telegram (`notify`, via `keeper._tell_owner`), once per event, every one of the guard's
+15 events: a queued change says what it does and links to cancel it, `{WEB_APP_URL}/guard?chain=&wallet=&entry=`;
+others link `&do=freeze`. The web app's Recent activity shows the same words with the Telegram link
+taken out.
+
+**Database**: migration 15 (`_migrate_owner_guard`) — `guard_events`, `guard_entries`, `guard_watch`,
+`guard_recovery_claims`, and a unique index for History rows of source `guard`. Run `make db` (or start
+the keeper) after updating.
+
+**Known gaps** (told the user 2026-11-29): a one-key `transferOwnership` after its wait doesn't move the
+account; a thief signed in with the owner key could unlink Telegram to silence the alerts; alerts lag by
+the keeper's log reads (raise `GUARD_LOG_BLOCKS` on a paid RPC); a plain call ending in the bytes "MOG1"
+can't run on a protected wallet without an approval (the app explains it).
+
+**Tests**: `make owner-guard-test` (offline) and `make guard-anvil-test` (the protocol on its own plain
+Anvil on port 8555, nothing leaves the machine, a scratch database; a few minutes — run it in the
+background). See docs/reference.md.
+
 ## Section 3 — LangChain Agent
 
 `app/smart_wallet_agent.py` wraps the tools in a LangChain agent powered by DeepSeek (`deepseek-flash` by default), with its thinking mode off.
@@ -1416,6 +1554,23 @@ What it does that the bot cannot:
   `PATCH /api/passkeys/{key_id}` and needs no signature: names belong to the account. The dashboard,
   the chat page and Controls all warn once every device runs out within three days
   (`needs_renewal`), and say so once they all have.
+- **Theft protection** (2026-11-29/30; the routes are under "Theft protection for the owner key"
+  above). Onboarding has a step for it, off by default: a wait (1 hour, 1 day, 2 days or 7 days;
+  2 days preselected), a no-wait share (0, 1%, 5% or 10%; 1% preselected) and an optional guardian,
+  and it needs a guardian or this device's passkey. Any owner action the guard holds back shows a
+  panel under it (`components/guard/GuardHold.tsx`): Queue it, Approve with a passkey, Approve with
+  your guardian (the browser wallet switches to the guardian's account to sign, then back to the owner
+  to send), or Not now. Controls → Theft protection (`components/controls/TheftProtectionPanel.tsx`)
+  shows the settings, Freeze/Unfreeze, the waiting list with a countdown (Run, Run now, Cancel), the
+  settings' editors, Recover, Turn off, and Recent activity. A passkey's cancel, freeze or recovery runs
+  in `components/guard/SecondKeyDialog.tsx`; any connected wallet sends a cancel or freeze and pays its
+  fee, and the dialog says so. A recovery is three steps: the new owner signs its consent (the browser
+  wallet must be on the new owner's address), the passkey signs, and the guardian sends it — here, or
+  from a copied `/guard?do=recover` link. The public page `pages/GuardPage.tsx` (`/guard`, the
+  Telegram alerts' links) needs no sign-in and reads the chain itself (a fork's `rpc_url` from
+  `/api/chains`, else viem's public default), so a guardian can cancel, freeze or send a recovery while
+  Mitfah's server is down. The web recomputes every digest with viem before anything is signed
+  (`lib/guard.ts`, pinned to the server's in `lib/guard.test.ts`).
 - **Every confirm says whether the network has the transaction.** The four confirms
   (`/api/deploy/confirm`, `/api/wallet/tx/confirm`, `/api/wallet/session/confirm`, and
   `POST /api/transactions/deposit` for the Fund drawer) answer 202 while it is pending, with
@@ -1435,7 +1590,7 @@ What it does that the bot cannot:
 - **The History tab.** Every transaction on the user's wallets, newest first by when it happened, from
   `GET /api/transactions` (paged by the `before` cursor, `"<time>-<id>"`, filterable by `chain_id`):
   what it did, the date and time in the reader's time zone, the network, who sent it ("By your
-  assistant", "By an AI app", "By you", "Recurring payment" or "Outside Mitfah"), its status, and its hash as a link to the network's live
+  assistant", "By an AI app", "By you", "Recurring payment", "Theft protection" or "Outside Mitfah"), its status, and its hash as a link to the network's live
   block explorer. Tabs split it into **All · Incoming · Outgoing · Wallet changes** (`direction`),
   and each row carries an arrow in, an arrow out or a gear. The **Filter** button opens a panel
   (`components/history/HistoryFilters.tsx`): a date range (whole days in the reader's time zone),

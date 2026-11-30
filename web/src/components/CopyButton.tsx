@@ -1,5 +1,5 @@
 import CopyIcon from '@rsuite/icons/Copy'
-import { IconButton, Message, Tooltip, useToaster, Whisper } from 'rsuite'
+import { Button, IconButton, Message, Tooltip, useToaster, Whisper } from 'rsuite'
 
 interface CopyButtonProps {
   value: string
@@ -7,9 +7,11 @@ interface CopyButtonProps {
   label: string
   /** Called once the value is on the clipboard (not when copying fails). */
   onCopied?: () => void
+  /** Shown on the button, for a copy that is an action of its own; without it the button is an icon. */
+  text?: string
 }
 
-export function CopyButton({ value, label, onCopied }: CopyButtonProps) {
+export function CopyButton({ value, label, onCopied, text }: CopyButtonProps) {
   const toaster = useToaster()
 
   const copy = async () => {
@@ -28,6 +30,14 @@ export function CopyButton({ value, label, onCopied }: CopyButtonProps) {
     )
   }
 
+  if (text) {
+    return (
+      // A plate, not an outline: an outline's label is too faint on a dark dialog.
+      <Button size="sm" startIcon={<CopyIcon />} onClick={copy}>
+        {text}
+      </Button>
+    )
+  }
   return (
     <Whisper placement="top" speaker={<Tooltip>Copy</Tooltip>}>
       <IconButton appearance="subtle" size="sm" icon={<CopyIcon />} aria-label={`Copy ${label.toLowerCase()}`} onClick={copy} />

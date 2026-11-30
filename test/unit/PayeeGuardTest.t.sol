@@ -96,7 +96,8 @@ contract PayeeGuardTest is Test {
                     sessionKey.qx,
                     sessionKey.qy,
                     uint48(block.timestamp + 30 days),
-                    new address[](0)
+                    new address[](0),
+                    SHFactory.Protection(0, 0, address(0))
                 ))
         );
         vm.deal(address(wallet), 10 ether);
@@ -369,7 +370,8 @@ contract PayeeGuardTest is Test {
         vm.prank(stranger);
         SessionHandler second = SessionHandler(
             payable(factory.deployWallet(
-                    DAILY_LIMIT, WINDOW, new address[](0), true, bytes32(0), bytes32(0), 0, new address[](0)
+                    DAILY_LIMIT, WINDOW, new address[](0), true, bytes32(0), bytes32(0), 0, new address[](0),
+                    SHFactory.Protection(0, 0, address(0))
                 ))
         );
         vm.deal(address(second), 1 ether);

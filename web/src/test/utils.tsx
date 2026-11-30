@@ -26,7 +26,7 @@ export const TOKEN = {
   user_id: 7,
 }
 
-/** The address the mock wallet connects as. */
+/** The address the mock wallet connects as, unless a test names another. */
 export const WALLET = '0x1111111111111111111111111111111111111111'
 
 /** The signed-in account. Accounts sign in with their wallet, so it is the mock wallet's address. */
@@ -44,10 +44,10 @@ export const ME = {
  * (as eth_sign) and transactions — to that chain's public RPC URL over fetch, so a test's fetch
  * stub answers them with `answerRpc`. Nothing is persisted between tests.
  */
-export function makeWagmiConfig(features?: MockParameters['features']) {
+export function makeWagmiConfig(features?: MockParameters['features'], account: `0x${string}` = WALLET) {
   return createConfig({
     chains: SUPPORTED_CHAINS,
-    connectors: [mock({ accounts: [WALLET], features })],
+    connectors: [mock({ accounts: [account], features })],
     transports: {
       [sepolia.id]: http(),
       [mainnet.id]: http(),

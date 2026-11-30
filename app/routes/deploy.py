@@ -21,6 +21,7 @@ from constants import (
     get_follows_native_ticker,
 )
 from contracts import invalidate_cache
+from owner_guard import BPS, MAX_WAIT_SECS, MIN_WAIT_SECS, ZERO_ADDRESS
 from db import (
     get_factory_address,
     get_json,
@@ -65,6 +66,25 @@ class WatchedToken(BaseModel):
     address: str
 
 
+class ProtectionRequest(BaseModel):
+    """
+    Theft protection for the owner key (OwnerGuard), chosen at deploy. Leave it out for none: the
+    owner key then acts at once, as every wallet's did before.
+
+    With it, an owner change that could move money or loosen a limit waits `wait_secs`, or runs at
+    once with a second key's approval -- the guardian's, or a passkey the wallet approves. The owner
+    key alone may still withdraw `no_wait_bps` of each token's balance a day (100 = 1%; 0: every
+    withdrawal waits). A second key is required: a guardian, or the passkey this deploy approves.
+    """
+
+    wait_secs: int = Field(ge=MIN_WAIT_SECS, le=MAX_WAIT_SECS)
+    no_wait_bps: int = Field(default=0, ge=0, le=BPS)
+    # An address the user holds apart from the owner key: a hardware wallet, another device, a person
+    # they trust. Not the owner address, and not the wallet. None: the wallet's passkeys are its only
+    # second keys, and recovering a lost owner key (which takes the guardian AND a passkey) is off.
+    guardian: str | None = None
+
+
 class DeployRequest(BaseModel):
     """Body of POST /api/deploy — everything the front end collects on the deploy screen.
 
@@ -103,6 +123,8 @@ class DeployRequest(BaseModel):
     # How long that approval lasts, in seconds. Optional so the deploy screen need not ask; checked
     # against MAX_SESSION_TTL here, which the contract enforces too.
     session_ttl_secs: int = Field(default=DEFAULT_SESSION_TTL_SECS, gt=0)
+    # Theft protection for the owner key; None for none. See ProtectionRequest.
+    protection: ProtectionRequest | None = None
 
 
 class ConfirmRequest(BaseModel):
@@ -234,10 +256,14 @@ def deploy_wallet(req: DeployRequest, user_id: int = Depends(get_current_user)):
     something in Controls, which asks for a limit first.
 
     @param req  Deploy parameters collected by the front end.
-    @return     {"chain_id", "predicted_address", "key_id", "watched_tokens", "count_native", "tx"};
-                key_id is null for an owner-only wallet.
+    Theft protection (`protection`) is the user's choice too, and off unless they set it: see
+    ProtectionRequest. It needs a second key -- a guardian, or the passkey this deploy approves.
+
+    @return     {"chain_id", "predicted_address", "key_id", "watched_tokens", "count_native",
+                "protection", "tx"}; key_id is null for an owner-only wallet.
     @raises HTTPException 400 for a key_id that isn't one of the account's passkeys, an approval
-            longer than MAX_SESSION_TTL, or no limit on a wallet that counts something.
+            longer than MAX_SESSION_TTL, no limit on a wallet that counts something, or protection
+            with no second key or a guardian that is the owner or the wallet.
     """
     # Authorize BEFORE resolving the chain: _resolve_chain dials an RPC, and a caller who may not
     # deploy from this address should not be able to make the server do work or learn which chains
@@ -259,6 +285,30 @@ def deploy_wallet(req: DeployRequest, user_id: int = Depends(get_current_user)):
             status.HTTP_400_BAD_REQUEST,
             f"A passkey may be approved for at most {MAX_SESSION_TTL_SECS // 86_400} days.",
         )
+
+    # Theft protection, checked before any RPC as the contract would: it needs a second key, and the
+    # guardian can't be the owner address (the wallet itself is refused on chain).
+    protection = (0, 0, ZERO_ADDRESS)
+    if req.protection is not None:
+        guardian = None
+        if req.protection.guardian:
+            try:
+                guardian = Web3.to_checksum_address(req.protection.guardian)
+            except ValueError:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Not a valid address: {req.protection.guardian}")
+            if guardian == deployer:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    "Your guardian can't be the address you deploy from: it has to be a key a thief of that one "
+                    "wouldn't have.",
+                )
+        if guardian is None and passkey_row is None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Theft protection needs a second key: add a guardian, or approve this device's passkey with the "
+                "wallet.",
+            )
+        protection = (req.protection.wait_secs, req.protection.no_wait_bps, guardian or ZERO_ADDRESS)
 
     # A limit is needed exactly when something counts toward it. Judged on the tickers, before any
     # RPC, and with the wrapped native token left out of the picks: it counts only with the native
@@ -327,6 +377,8 @@ def deploy_wallet(req: DeployRequest, user_id: int = Depends(get_current_user)):
             print(f"user {user_id} has wallets on chains {others}; adding {chain_id}.")
 
     predicted = factory.functions.predictWalletAddress(deployer).call()
+    if protection[2] == predicted:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your guardian can't be the wallet itself.")
     # Both zero for an owner-only wallet, whose deadline initialize() then ignores.
     if passkey_row is not None:
         session_key_x = bytes.fromhex(passkey_row["qx"][2:])
@@ -366,6 +418,7 @@ def deploy_wallet(req: DeployRequest, user_id: int = Depends(get_current_user)):
             session_key_y,
             session_key_valid_until,
             trusted_spenders,
+            protection,
         ).build_transaction(
             {
                 "value": value,
@@ -390,6 +443,12 @@ def deploy_wallet(req: DeployRequest, user_id: int = Depends(get_current_user)):
         "key_id": key_id,
         "watched_tokens": watched_tokens,
         "count_native": req.count_native,
+        "protection": {
+            "on": protection[0] != 0,
+            "wait_secs": protection[0],
+            "no_wait_bps": protection[1],
+            "guardian": None if protection[2] == ZERO_ADDRESS else protection[2],
+        },
         "tx": _to_json_tx(tx),
     }
 

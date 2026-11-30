@@ -177,7 +177,15 @@ function stubServer({
   return calls
 }
 
+/** A wallet the user holds apart from the owner key: the guardian in the protection test. */
+const GUARDIAN = '0x4444444444444444444444444444444444444444'
+
 const step = (name: string) => screen.findByRole('region', { name })
+
+/** Theft protection is off unless turned on: Continue leaves it so. */
+async function passProtection(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(within(await step('Protect your owner key')).getByRole('button', { name: 'Continue' }))
+}
 
 async function connect(user: ReturnType<typeof userEvent.setup>) {
   const region = await step('Connect the wallet you signed in with')
@@ -263,6 +271,7 @@ describe('OnboardingPage', () => {
     await user.click(within(passkey).getByRole('button', { name: 'Create passkey' }))
     expect(browser.create).toHaveBeenCalledTimes(1)
 
+    await passProtection(user)
     const review = await step('Check the details')
     const summary = (term: string) => within(review).getByText(term).nextElementSibling
     expect(summary('Spending limit')).toHaveTextContent('$250.00 every 7 days')
@@ -271,6 +280,7 @@ describe('OnboardingPage', () => {
     expect(summary("Assistant's access")).toHaveTextContent(
       '90 days, approved with the passkey on “Work laptop”; renewable any time in Controls',
     )
+    expect(summary('Theft protection')).toHaveTextContent('Off: your owner key acts at once')
     await user.click(within(review).getByRole('button', { name: 'Create wallet' }))
 
     expect(await screen.findByText('Your Mitfah smart wallet on Sepolia')).toBeInTheDocument()
@@ -439,6 +449,7 @@ describe('OnboardingPage', () => {
     await user.click(within(limits).getByRole('button', { name: 'Continue' }))
     await user.click(within(await step('Prefund your Mitfah smart wallet')).getByRole('button', { name: 'Continue' }))
     await user.click(within(await step('Create your passkey')).getByRole('button', { name: 'Skip for now' }))
+    await passProtection(user)
     const review = await step('Check the details')
     await user.click(within(review).getByRole('button', { name: 'Create wallet' }))
     expect(await within(review).findByText('Confirm the transaction in your wallet.')).toBeInTheDocument()
@@ -480,6 +491,7 @@ describe('OnboardingPage', () => {
     expect(within(passkey).getByText(/the assistant can't send until you add a device in Controls/)).toBeInTheDocument()
     await user.click(within(passkey).getByRole('button', { name: 'Skip for now' }))
 
+    await passProtection(user)
     const review = await step('Check the details')
     // Nothing was ticked and ETH was left uncounted, so nothing counts and there is no limit.
     expect(within(review).getByText('Counts toward the limit').nextElementSibling).toHaveTextContent(/^Nothing$/)
@@ -494,6 +506,47 @@ describe('OnboardingPage', () => {
     // The limit step was passed untouched: no limit is sent, whatever the field would have held.
     expect(calls.deploy[0]).toMatchObject({ key_id: null, daily_limit_usd: 0, count_native: false, watched_tokens: [] })
     expect(calls.registered).toEqual([])
+  })
+
+  it('turns on theft protection: it needs a second key, and the choices go with the deploy', async () => {
+    installPasskeys()
+    const calls = stubServer()
+    const user = userEvent.setup()
+    await renderRoutes(routes, '/onboarding')
+
+    await toPasskeyStep(user)
+    await user.click(within(await step('Create your passkey')).getByRole('button', { name: 'Skip for now' }))
+
+    const protection = await step('Protect your owner key')
+    // Off unless chosen: it can only be turned on now, but nobody is made to.
+    expect(within(protection).getByRole('radio', { name: /^Off/ })).toBeChecked()
+    await user.click(within(protection).getByRole('radio', { name: /^On/ }))
+    // No passkey was made, so a guardian is the only second key there can be.
+    expect(
+      within(protection).getByText('Add a guardian, or go back and create a passkey: protection needs a second key.'),
+    ).toBeInTheDocument()
+    expect(within(protection).getByRole('button', { name: 'Continue' })).toBeDisabled()
+    const guardian = within(protection).getByLabelText('Guardian')
+    await user.type(guardian, WALLET)
+    expect(within(protection).getByText(/can't be your owner address/)).toBeInTheDocument()
+    expect(within(protection).getByRole('button', { name: 'Continue' })).toBeDisabled()
+    await user.clear(guardian)
+    await user.type(guardian, GUARDIAN)
+    expect(within(protection).getByRole('button', { name: 'Continue' })).toBeEnabled()
+    await user.click(within(protection).getByText('7 days'))
+    await user.click(within(protection).getByText('5%'))
+    await user.click(within(protection).getByRole('button', { name: 'Continue' }))
+
+    const review = await step('Check the details')
+    expect(within(review).getByText('Theft protection').nextElementSibling).toHaveTextContent(
+      "Changes wait 7 days, or run at once with your guardian 0x4444…4444's approval; 5% of each token a day leaves at once",
+    )
+    await user.click(within(review).getByRole('button', { name: 'Create wallet' }))
+    expect(await screen.findByText(/^Your wallet is ready on Sepolia/)).toBeInTheDocument()
+    expect(calls.deploy[0]).toMatchObject({
+      key_id: null,
+      protection: { wait_secs: 604_800, no_wait_bps: 500, guardian: GUARDIAN },
+    })
   })
 
   it('asks for a limit as soon as a token is ticked, and stops once nothing counts again', async () => {
@@ -520,6 +573,7 @@ describe('OnboardingPage', () => {
     await user.click(within(limits).getByRole('button', { name: 'Continue' }))
     await user.click(within(await step('Prefund your Mitfah smart wallet')).getByRole('button', { name: 'Continue' }))
     await user.click(within(await step('Create your passkey')).getByRole('button', { name: 'Skip for now' }))
+    await passProtection(user)
     const review = await step('Check the details')
     expect(within(review).getByText('Counts toward the limit').nextElementSibling).toHaveTextContent(/^USDC$/)
     expect(within(review).getByText('Spending limit').nextElementSibling).toHaveTextContent('$100.00 every 24 hours')
@@ -544,6 +598,7 @@ describe('OnboardingPage', () => {
     await user.click(within(fund).getByRole('button', { name: 'Skip for now' }))
     await user.click(within(await step('Create your passkey')).getByRole('button', { name: 'Skip for now' }))
 
+    await passProtection(user)
     const review = await step('Check the details')
     expect(within(review).getByText('Wallet prefund').nextElementSibling).toHaveTextContent(
       'None: add funds from the dashboard any time',
@@ -564,6 +619,7 @@ describe('OnboardingPage', () => {
     const passkey = await step('Your passkey')
     expect(within(passkey).getByText(/This device's passkey, “iPhone”, will approve/)).toBeInTheDocument()
     await user.click(within(passkey).getByRole('button', { name: 'Continue' }))
+    await passProtection(user)
     const review = await step('Check the details')
     expect(within(review).getByText("Assistant's access").nextElementSibling).toHaveTextContent(/approved with the passkey on “iPhone”/)
     await user.click(within(review).getByRole('button', { name: 'Create wallet' }))

@@ -178,6 +178,18 @@ a lawyer read `/terms` and `/privacy` — they are drafts, and say so on the pag
   started before it, as a chat card's is), then the History row is followed until it lands. "Make one
   here" makes an agent's key in the browser and shows it once; it is never sent anywhere.
 
+- **Theft protection** (`src/components/controls/TheftProtectionPanel.tsx`, `src/components/guard/`,
+  `src/pages/GuardPage.tsx`, `src/lib/guard.ts`, `src/hooks/useGuard.ts`, `useGuardSend.ts`): the
+  opt-in wait and guardian for the owner key (docs/app.md, "Theft protection for the owner key").
+  Onboarding's step is off by default; the choices are in `WAIT_CHOICES` and `NO_WAIT_CHOICES`. An owner
+  action the guard holds back shows `GuardHold` under it (`useOwnerAction`'s `held` phase). Sign options
+  are fetched before the tap (Safari opens the passkey prompt only inside it) and again every 20 minutes,
+  and `checkSignOptions` recomputes every EIP-712 digest with viem before anything is signed. A cancel
+  or freeze is sent and paid for by whichever wallet is connected (Mitfah pays no gas for these). `/guard`
+  is public, needs no sign-in and reads the chain itself, for the Telegram alerts' links and a guardian
+  with no account. Tests: `lib/guard.test.ts`, `TheftProtectionPanel.test.tsx`, `GuardPage.test.tsx`,
+  `e2e/guard.spec.ts` (its `/guard` test runs with Mitfah's API down and answers the RPC from Node).
+
 - `src/styles/tokens.css` — brand colours and fonts, layered over RSuite's CSS variables. Any token
   written as `var(--mf-…)` must also be re-declared in the `.rs-theme-dark` block. Colour carries
   meaning: navy (light) or steel (dark) is the owner's own action, green only ever means the wallet

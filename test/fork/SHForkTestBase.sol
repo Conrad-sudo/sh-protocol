@@ -26,6 +26,7 @@ import {SHOracle} from "../../src/SHOracle.sol";
 import {SHRegistry} from "../../src/SHRegistry.sol";
 import {SHFactory} from "../../src/SHFactory.sol";
 import {SHTreasury} from "../../src/SHTreasury.sol";
+import {OwnerGuard} from "../../src/OwnerGuard.sol";
 import {HelperConfig} from "../../script/HelperConfig.s.sol";
 import "../../script/Constants.s.sol";
 import {DeploySHProtocol} from "../../script/DeploySHProtocol.s.sol";
@@ -161,7 +162,8 @@ abstract contract SHForkTestBase is Test {
         vm.prank(owner);
         wallet = SessionHandler(
             payable(factory.deployWallet(
-                    DAILY_LIMIT, WINDOW, watched, true, sessionKey.qx, sessionKey.qy, _sessionDeadline(), trustedSpenders
+                    DAILY_LIMIT, WINDOW, watched, true, sessionKey.qx, sessionKey.qy, _sessionDeadline(), trustedSpenders,
+                    SHFactory.Protection(0, 0, address(0))
                 ))
         );
 
@@ -1183,5 +1185,98 @@ abstract contract SHForkTestBase is Test {
         vm.prank(bundler, bundler);
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
         IEntryPoint(config.entryPoint).handleOps(ops, payable(bundler));
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                  OWNER-KEY PROTECTION ON REAL TOKENS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @dev A second wallet of the same owner with owner-key protection on: a one-day wait, a 10%
+    ///      no-wait share, a guardian, and the suite's passkey. Deployed through the real factory.
+    function _deployProtected() internal returns (SessionHandler protected) {
+        vm.prank(owner);
+        protected = SessionHandler(
+            payable(factory.deployWallet(
+                    DAILY_LIMIT,
+                    WINDOW,
+                    new address[](0),
+                    true,
+                    sessionKey.qx,
+                    sessionKey.qy,
+                    _sessionDeadline(),
+                    new address[](0),
+                    SHFactory.Protection(1 days, 1000, makeAddr("guardian"))
+                ))
+        );
+    }
+
+    /// @notice The no-wait share works for EVERY token this chain lists -- the real contracts, proxies
+    ///         and mainnet USDT's transfer that returns nothing included -- and for the native coin:
+    ///         10% at once, and one unit more waits. Nothing is priced, so a token without a feed would
+    ///         behave the same.
+    function test_ownerGuard_noWaitShare_everyConfiguredToken() public {
+        SessionHandler protected = _deployProtected();
+        address[22] memory configured = configuredTokens(config);
+        for (uint256 i = 0; i <= configured.length; i++) {
+            // Every listed token, then the native coin (address(0)) last.
+            address token = i < configured.length ? configured[i] : address(0);
+            if (token == address(0) && i < configured.length) continue;
+            uint256 hundred = token == address(0) ? 100 ether : 100 * 10 ** IERC20Metadata(token).decimals();
+            if (token == address(0)) vm.deal(address(protected), hundred);
+            else deal(token, address(protected), hundred);
+
+            vm.prank(owner);
+            protected.withdraw(token, hundred / 10, sink);
+            uint256 left = token == address(0) ? address(protected).balance : IERC20(token).balanceOf(address(protected));
+            assertEq(left, hundred - hundred / 10, vm.toString(token));
+
+            vm.prank(owner);
+            (bool ok, bytes memory ret) = address(protected).call(abi.encodeCall(SessionHandler.withdraw, (token, 1, sink)));
+            assertFalse(ok, string.concat("past the share, at once: ", vm.toString(token)));
+            assertEq(bytes4(ret), OwnerGuard.OwnerGuard_MustWait.selector, vm.toString(token));
+        }
+    }
+
+    /// @notice Past the share, a withdrawal queued on the real guard runs once its wait is over.
+    function test_ownerGuard_queuedWithdrawal_runsAfterTheWait() public {
+        SessionHandler protected = _deployProtected();
+        OwnerGuard guard = OwnerGuard(factory.OWNER_GUARD());
+        uint256 all = _swapAmount() * 20;
+        deal(address(_tokenIn()), address(protected), all);
+        bytes memory call_ = abi.encodeCall(SessionHandler.withdraw, (address(_tokenIn()), all, sink));
+
+        vm.prank(owner);
+        guard.queue(address(protected), address(protected), call_);
+        vm.prank(owner);
+        (bool early,) = address(protected).call(call_);
+        assertFalse(early, "not before the wait");
+
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(owner);
+        (bool ok,) = address(protected).call(call_);
+        assertTrue(ok, "after the wait");
+        assertEq(_tokenIn().balanceOf(sink), all);
+    }
+
+    /// @notice Two keys at once on a real chain: the owner's withdrawal of everything, carrying the
+    ///         passkey's approval (checked by the P-256 precompile), runs with no wait.
+    function test_ownerGuard_passkeyApproval_runsAtOnce() public {
+        SessionHandler protected = _deployProtected();
+        OwnerGuard guard = OwnerGuard(factory.OWNER_GUARD());
+        uint256 all = _swapAmount() * 20;
+        deal(address(_tokenIn()), address(protected), all);
+        bytes memory call_ = abi.encodeCall(SessionHandler.withdraw, (address(_tokenIn()), all, sink));
+        uint48 deadline = uint48(block.timestamp + 1 hours);
+        bytes memory approval = abi.encodePacked(
+            guard.KIND_PASSKEY(),
+            sessionKey.sign(guard.approvalDigest(address(protected), address(protected), call_, deadline))
+        );
+        bytes memory approved =
+            abi.encodePacked(call_, approval, deadline, uint16(approval.length), guard.APPROVAL_MAGIC());
+
+        vm.prank(owner);
+        (bool ok,) = address(protected).call(approved);
+        assertTrue(ok);
+        assertEq(_tokenIn().balanceOf(sink), all);
     }
 }

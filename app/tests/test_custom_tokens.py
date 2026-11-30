@@ -571,7 +571,7 @@ def test_token_cap_route():
             "_resolve_chain": lambda _chain: (w3, NETWORK),
             "_load_wallet_for_chain": lambda _w3, _user, _chain: wallet,
             "_require_owner": lambda _user: WALLET,
-            "_prepare_owner_tx": lambda _w3, _owner, fn, _chain: {"tx": list(fn)},
+            "_prepare_owner_tx": lambda _w3, _owner, fn, _chain, _account=None: {"tx": list(fn)},
         }.items()
     }
     try:
@@ -1109,6 +1109,8 @@ def test_wallet_read():
         sessionGasBudget=lambda: slow(5 * 10**16),
         sessionGasRemaining=lambda: slow(3 * 10**16),
         sessionGasWindowStart=lambda: slow(1_000),
+        # Deployed without theft protection's guard: the dashboard reports none.
+        OWNER_GUARD=lambda: slow("0x" + "0" * 40),
     ))
     # One deployed before the daily fee budget: its getters fall through to a fallback that reverts.
     before_budget = SimpleNamespace(address=WALLET, functions=SimpleNamespace(**{

@@ -33,6 +33,12 @@ Each pass also reads every trading agent's record (agents.check_agents) and tell
 when an agent spent more than Mitfah's own trades of it account for: trades it made outside Mitfah,
 with its own key. Every few minutes, with the schedules, it looks for agents added outside the app
 (agents.sync_chain). It sends nothing for agents and holds no key of theirs.
+
+And each pass reads the chain's OwnerGuard logs from where the last one stopped (guard_watch.watch):
+every change queued on a protected wallet, every no-wait withdrawal, freeze, recovery and settings
+change is recorded and told to the owner on Telegram, with a link to cancel or freeze. That alert is
+what makes the wait worth having: a thief's queued change only fails if someone notices it.
+GUARD_LOG_BLOCKS and GUARD_LOG_CHUNKS size the log searches to what the RPC allows.
 """
 import argparse
 import logging
@@ -48,6 +54,7 @@ from web3 import Web3
 load_dotenv()
 
 import agents  # noqa: E402
+import guard_watch  # noqa: E402
 import recurring  # noqa: E402
 import telegram_notify  # noqa: E402
 import tx_sender  # noqa: E402
@@ -243,10 +250,11 @@ def sync_chain(w3: Web3, chain_id: int) -> int:
 def run_once(chain_id: int, account: LocalAccount, sync: bool = False) -> dict[str, int]:
     """
     One pass over one chain: optionally look for new schedules and agents, then pay every due schedule,
-    then look at what each agent spent.
+    then look at what each agent spent, then read the guard's new events and tell their owners.
 
-    @return  How many schedules came out each way: {"paid", "refused", "not_due", "gone", "error"}, and
-             how many agents were found to have spent outside Mitfah, "agents_outside".
+    @return  How many schedules came out each way: {"paid", "refused", "not_due", "gone", "error"}, how
+             many agents were found to have spent outside Mitfah, "agents_outside", and how many guard
+             events were recorded, "guard_events".
     """
     w3, chain_name = _web3(chain_id)
     if sync:
@@ -267,6 +275,17 @@ def run_once(chain_id: int, account: LocalAccount, sync: bool = False) -> dict[s
     if watched["outside"] or watched["error"]:
         log.info("chain %s: agents %s", chain_id, watched)
     outcome["agents_outside"] = watched["outside"]
+    # Theft protection: every event of the chain's guard about a wallet Mitfah has, recorded and told.
+    # Its own failure (an RPC refusing a log search) waits for the next pass, which starts where this
+    # one stopped; it never holds up a payment.
+    try:
+        guarded = guard_watch.watch(w3, chain_id, _tell_owner)
+    except Exception as exc:  # noqa: BLE001 -- the place is saved after every search; nothing is lost
+        log.warning("chain %s: could not read the guard's events: %s", chain_id, redact(exc))
+        guarded = {"recorded": 0, "told": 0}
+    if guarded["recorded"] or guarded["told"]:
+        log.info("chain %s: guard %s", chain_id, guarded)
+    outcome["guard_events"] = guarded["recorded"]
     return outcome
 
 

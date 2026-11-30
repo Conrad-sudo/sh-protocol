@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound
 
+import guard_watch
 import recurring
 from auth import get_current_user
 from constants import get_native_asset_ticker
@@ -150,7 +151,7 @@ def prepare_recurring(req: RecurringCreateRequest, user_id: int = Depends(get_cu
     fn = module.functions.createSchedule(
         wallet.address, token_address, to, amount, req.interval_secs, req.first_due or 0, req.end_at or 0
     )
-    prepared = _prepare_owner_tx(w3, owner, fn, req.chain_id)
+    prepared = _prepare_owner_tx(w3, owner, fn, req.chain_id, wallet.address)
     return {**prepared, "token_address": token_address, "amount_base_units": str(amount)}
 
 
@@ -166,7 +167,9 @@ def prepare_cancel_recurring(req: RecurringCancelRequest, user_id: int = Depends
     w3, _ = _resolve_chain(req.chain_id)
     wallet = _load_wallet_for_chain(w3, user_id, req.chain_id)
     module = _module_or_400(w3, req.chain_id, wallet)
-    return _prepare_owner_tx(w3, owner, module.functions.cancelSchedule(wallet.address, req.schedule_id), req.chain_id)
+    return _prepare_owner_tx(
+        w3, owner, module.functions.cancelSchedule(wallet.address, req.schedule_id), req.chain_id, wallet.address
+    )
 
 
 @router.post("/api/wallet/recurring/confirm")
@@ -202,6 +205,8 @@ def confirm_recurring(req: TxConfirmRequest, response: Response, user_id: int = 
         )
     if receipt["status"] != 1:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _failed_tx_detail(w3, req.tx_hash, receipt, "That transaction"))
+    # What it did on the guard (an approval used, a waiting change run), so the waiting list is right now.
+    guard_watch.record_owner_receipt(w3, req.chain_id, wallet, receipt)
 
     events = recurring.events_in(module, receipt)
     created = [e for e in events["ScheduleCreated"] if e["args"]["account"] == wallet.address]

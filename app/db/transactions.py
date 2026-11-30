@@ -38,8 +38,9 @@ def add_transaction(
     Records a transaction for the History tab.
 
     @param source     'assistant', 'app' (an AI app's quote), 'agent' (a trading agent's trade),
-                      'controls' (a passkey's change approved in Controls), 'owner', 'recurring' or
-                      'outside'.
+                      'controls' (a passkey's change approved in Controls), 'owner', 'recurring',
+                      'guard' (a transaction to the wallet's guard that the owner address didn't
+                      send: the guardian's, a second key's, one seen on chain) or 'outside'.
     @param status     'pending', 'confirmed', 'failed' or 'dropped'.
     @param direction  'in', 'out' or 'none', when already known; see save_movements.
     @param movements  What it moved (tx_movements.Moved), when already known. The row is then
@@ -195,6 +196,20 @@ def get_movement_tickers(user_id: int, chain_id: int | None = None) -> list[str]
         query += " AND t.chain_id = ?"
         params.append(chain_id)
     return [row["ticker"] for row in get_db().execute(query + " ORDER BY upper(ticker)", params).fetchall()]
+
+
+def get_transaction_by_hash(user_id: int, chain_id: int, tx_hash: str) -> dict | None:
+    """The user's row for a transaction, by hash, whatever made it; None if there is none."""
+    row = (
+        get_db()
+        .execute(
+            f"SELECT {_TRANSACTION_COLUMNS} FROM transactions WHERE user_id = ? AND chain_id = ? AND tx_hash = ? "
+            "ORDER BY id LIMIT 1",
+            (user_id, chain_id, tx_hash),
+        )
+        .fetchone()
+    )
+    return dict(row) if row else None
 
 
 def get_owner_transaction(user_id: int, chain_id: int, tx_hash: str) -> dict | None:

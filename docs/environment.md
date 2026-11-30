@@ -54,6 +54,16 @@ WEB_APP_URL=http://localhost:3000               # the web app's address; Telegra
 WEBAUTHN_RP_ID=                                 # optional; default SIWE_DOMAIN's host: localhost in development, mitfah.com in production
 WEBAUTHN_ORIGINS=                               # optional; comma list of origins an approval may come from; default WEB_APP_URL + CORS_ORIGINS
 
+# Optional — the keeper (`make keeper`): its own gas-only key, and how it reads the owner guard's logs
+KEEPER_KEY=your_keeper_private_key_here
+GUARD_LOG_BLOCKS=10                             # blocks per eth_getLogs on the guard; 10 suits Alchemy's free tier, raise it on a paid RPC
+GUARD_LOG_CHUNKS=100                            # log searches per chain per keeper pass (10 x 100 = 1,000 blocks a pass)
+
+# Optional — theft protection on the CLI harness's wallet (`make deploy-wallet`); off unless a wait is set
+HARNESS_GUARD_WAIT_SECS=0                       # 0 = off, else 3600 to 2592000 (1 hour to 30 days)
+HARNESS_GUARD_NO_WAIT_BPS=0                     # share of each token the owner may withdraw per day with no wait (100 = 1%)
+HARNESS_GUARD_GUARDIAN=                         # the guardian's address; empty = none (the harness's passkey is the second key)
+
 # Optional — Etherscan contract verification after Sepolia deployment, and the History tab's
 # activity outside Mitfah on Ethereum, Sepolia, Arbitrum and Celo
 ETHERSCAN_API_KEY=your_etherscan_api_key_here
@@ -88,6 +98,8 @@ ALCHEMY_API_KEY=your_alchemy_key
 > On live mainnet and live BSC the bundler broadcasts through a private RPC (`MAINNET_PRIVATE_RPC_URL`, default Flashbots Protect; `BSC_PRIVATE_RPC_URL`, default BlockRazor's full-privacy endpoint, which needs no API key) so its transactions never sit in the public mempool, where a bot could lift a UserOp out and land it first — which, now that one transaction carries many users' ops, would revert the whole bundle. Reads and estimates still go to `MAINNET_RPC_URL` / `BSC_RPC_URL`.
 >
 > `ETHERSCAN_API_KEY` is optional. If not set, deployment skips contract verification and prints a notice, and the History tab lists no activity from outside Mitfah on Ethereum, Sepolia, Arbitrum or Celo. `NODEREAL_API_KEY` does the same for BSC, and `ALCHEMY_API_KEY` for Base. Without them, the tab still lists everything Mitfah sent; the API logs a warning for the search it couldn't run.
+>
+> **The theft-protection alerts depend on `GUARD_LOG_BLOCKS`.** The keeper reads each chain's `OwnerGuard` logs in steps of `GUARD_LOG_BLOCKS` blocks, at most `GUARD_LOG_CHUNKS` steps a pass (one pass a minute). The defaults (10 × 100) fit Alchemy's free tier, which refuses a log search over more than 10 blocks; that is four minutes of Arbitrum's blocks per pass but over three hours of Ethereum's, so a keeper that was down catches up. On a paid RPC raise `GUARD_LOG_BLOCKS` (to thousands) so alerts never lag. See [app.md](app.md#theft-protection-for-the-owner-key-2026-11-2930).
 >
 > **The bot's token is optional — the whole Telegram layer is.** `MITFAH_API` is read only by `telebot.py` (`make bot`); `MITFAH_USERNAME` is read by the API, to mint the link that opens the bot and to show it in the web app. The interactive CLI (`make agent`) reads neither, so you can run the full agent without a bot or a Telegram account; it runs as `APP_USER_ID` (see [setup.md](setup.md)). On a live chain, every `TELEGRAM_BUNDLER_n` key must hold the native coin of every live network the bot serves. `TELEGRAM_MAX_CONCURRENT` (default 64) caps how many Telegram chat turns run at once, as `CHAT_MAX_CONCURRENT` (default 180 since 2026-10-20) does for the web chat (see [app.md](app.md#section-4--telegram-bot)); DeepSeek sets no rate limit, so the ceiling is the one process's CPU (a turn reading the chain uses 50–200 ms of it) and the chain RPC's request limit. Quote-card taps have their own `CONFIRM_MAX_CONCURRENT` (default 64).
 >

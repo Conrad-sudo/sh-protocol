@@ -143,7 +143,7 @@ contract RegistryFeeTest is Test {
         address[] memory none = new address[](0);
         vm.prank(rando);
         SessionHandler before =
-            SessionHandler(payable(factory.deployWallet(1e18, 1 days, none, true, bytes32(0), bytes32(0), 0, none)));
+            SessionHandler(payable(factory.deployWallet(1e18, 1 days, none, true, bytes32(0), bytes32(0), 0, none, SHFactory.Protection(0, 0, address(0)))));
 
         RecurringPaymentModule replacement = new RecurringPaymentModule();
         vm.expectEmit(address(registry));
@@ -153,7 +153,7 @@ contract RegistryFeeTest is Test {
 
         vm.prank(rando);
         SessionHandler afterChange =
-            SessionHandler(payable(factory.deployWallet(1e18, 1 days, none, true, bytes32(0), bytes32(0), 0, none)));
+            SessionHandler(payable(factory.deployWallet(1e18, 1 days, none, true, bytes32(0), bytes32(0), 0, none, SHFactory.Protection(0, 0, address(0)))));
 
         assertTrue(before.isModuleInstalled(MODULE_TYPE_EXECUTOR, oldModule, ""));
         assertFalse(before.isModuleInstalled(MODULE_TYPE_EXECUTOR, address(replacement), ""));
@@ -178,7 +178,7 @@ contract RegistryFeeTest is Test {
         address[] memory none = new address[](0);
         vm.prank(rando);
         SessionHandler before =
-            SessionHandler(payable(factory.deployWallet(1e18, 1 days, none, true, bytes32(0), bytes32(0), 0, none)));
+            SessionHandler(payable(factory.deployWallet(1e18, 1 days, none, true, bytes32(0), bytes32(0), 0, none, SHFactory.Protection(0, 0, address(0)))));
 
         AgentModule replacement = new AgentModule();
         vm.expectEmit(address(registry));
@@ -188,7 +188,7 @@ contract RegistryFeeTest is Test {
 
         vm.prank(rando);
         SessionHandler afterChange =
-            SessionHandler(payable(factory.deployWallet(1e18, 1 days, none, true, bytes32(0), bytes32(0), 0, none)));
+            SessionHandler(payable(factory.deployWallet(1e18, 1 days, none, true, bytes32(0), bytes32(0), 0, none, SHFactory.Protection(0, 0, address(0)))));
 
         assertTrue(before.isModuleInstalled(MODULE_TYPE_VALIDATOR, oldModule, ""));
         assertFalse(before.isModuleInstalled(MODULE_TYPE_VALIDATOR, address(replacement), ""));

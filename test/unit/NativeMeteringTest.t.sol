@@ -79,7 +79,7 @@ contract NativeMeteringTest is Test {
     {
         vm.prank(owner);
         deployed = SessionHandler(
-            payable(factory.deployWallet(limit, WINDOW, watched, nativeMetered, bytes32(0), bytes32(0), 0, new address[](0)))
+            payable(factory.deployWallet(limit, WINDOW, watched, nativeMetered, bytes32(0), bytes32(0), 0, new address[](0), SHFactory.Protection(0, 0, address(0))))
         );
         vm.deal(address(deployed), 10 ether);
         usdc.mint(address(deployed), 10_000e6);

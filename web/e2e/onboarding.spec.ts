@@ -156,6 +156,8 @@ async function mockServer(page: Page, tokens = TOKENS): Promise<Recorded> {
 }
 
 test('creating a wallet, step by step', async ({ page }, testInfo) => {
+  // A full-page screenshot of every step, theft protection's included: on a phone, each takes seconds.
+  test.slow()
   const authenticator = await addPasskeyAuthenticator(page)
   const recorded = await mockServer(page)
   await page.goto('/onboarding')

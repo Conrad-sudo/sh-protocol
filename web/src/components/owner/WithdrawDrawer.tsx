@@ -60,6 +60,12 @@ export function WithdrawDrawer({ open, onClose, wallet, chain, tx }: WithdrawDra
   const toValid = isAddress(to, { strict: false })
   const toOwner = toValid && getAddress(to) === getAddress(wallet.owner)
   const inFlight = tx.busy && tx.state.key === KEY
+  // Held back by theft protection: how much of this token can still leave at once, on the owner key alone.
+  const held = tx.state.phase === 'held' && tx.state.key === KEY ? tx.state.guard : undefined
+  const noWaitShare = held?.no_wait_remaining_base_units ? BigInt(held.no_wait_remaining_base_units) : null
+  // The share was worked out from the balance when the day began; never more than the wallet holds now.
+  const noWaitLeft =
+    noWaitShare !== null && balance && noWaitShare > BigInt(balance.raw) ? BigInt(balance.raw) : noWaitShare
   const canSubmit = readiness === 'ready' && !!balance && amount !== '' && !amountError && toValid
 
   // Only reached while nothing is in flight: the form is locked until it ends.
@@ -184,6 +190,28 @@ export function WithdrawDrawer({ open, onClose, wallet, chain, tx }: WithdrawDra
           Withdraw
         </TxButton>
         <TxStatus tx={tx} txKey={KEY} doneText="Sent. The balance above is up to date." />
+        {noWaitLeft !== null && balance && (
+          <Message type="info" showIcon className="mf-tx-status">
+            {noWaitLeft === 0n ? (
+              `No more ${balance.ticker.toUpperCase()} can leave without waiting until the day is up.`
+            ) : (
+              <>
+                Up to {formatTokenAmount(noWaitLeft.toString(), balance.decimals)} {balance.ticker.toUpperCase()} can leave
+                now, with no wait.{' '}
+                <Button
+                  appearance="link"
+                  size="sm"
+                  onClick={() => {
+                    setAmount(formatUnits(noWaitLeft, balance.decimals))
+                    clearResult()
+                  }}
+                >
+                  Withdraw that much
+                </Button>
+              </>
+            )}
+          </Message>
+        )}
 
         <ConfirmModal
           open={confirmOpen}

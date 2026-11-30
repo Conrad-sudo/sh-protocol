@@ -1,6 +1,7 @@
 import { Button, Loader, Message } from 'rsuite'
 import type { OwnerActionHandle } from '../../hooks/useOwnerAction'
 import { chainName, explorerUrl } from '../../wallet/chains'
+import { GuardHold } from '../guard/GuardHold'
 
 interface TxStatusProps {
   tx: OwnerActionHandle
@@ -10,7 +11,10 @@ interface TxStatusProps {
   doneText?: string
 }
 
-/** How an owner transaction is going, and what to do if it stopped. */
+/**
+ * How an owner transaction is going, and what to do if it stopped -- or, held back by theft
+ * protection, the ways forward.
+ */
 export function TxStatus({ tx, txKey, doneText }: TxStatusProps) {
   const { state } = tx
   if (state.key !== txKey) return null
@@ -68,6 +72,8 @@ export function TxStatus({ tx, txKey, doneText }: TxStatusProps) {
           Stopped waiting. If your wallet still shows the request, reject it there.
         </Message>
       )
+    case 'held':
+      return <GuardHold tx={tx} />
     case 'error':
       return (
         <Message type="error" showIcon className="mf-tx-status">

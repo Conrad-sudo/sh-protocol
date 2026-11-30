@@ -23,6 +23,7 @@ from web3.exceptions import TimeExhausted, TransactionNotFound
 from web3.logs import DISCARD
 
 import agents
+import guard_watch
 import quotes
 import signing
 import telegram_notify
@@ -179,7 +180,7 @@ def prepare_agent(req: AgentPrepareRequest, user_id: int = Depends(get_current_u
     module = _module_or_400(w3, wallet)
     if req.action == "remove":
         fn = module.functions.removeAgent(wallet.address, agent)
-        return {**_prepare_owner_tx(w3, owner, fn, req.chain_id), "action": "remove", "agent": agent}
+        return {**_prepare_owner_tx(w3, owner, fn, req.chain_id, wallet.address), "action": "remove", "agent": agent}
 
     if req.limit_usd is None or req.days is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Give the agent's limit_usd and how many days it works.")
@@ -196,7 +197,7 @@ def prepare_agent(req: AgentPrepareRequest, user_id: int = Depends(get_current_u
         fn = module.functions.addAgent(wallet.address, agent, limit, valid_until)
     else:
         fn = module.functions.updateAgent(wallet.address, agent, limit, valid_until)
-    prepared = _prepare_owner_tx(w3, owner, fn, req.chain_id)
+    prepared = _prepare_owner_tx(w3, owner, fn, req.chain_id, wallet.address)
     return {**prepared, "action": req.action, "agent": agent, "limit_usd": str(req.limit_usd), "valid_until": valid_until}
 
 
@@ -233,6 +234,8 @@ def confirm_agent(req: AgentConfirmRequest, response: Response, user_id: int = D
         )
     if receipt["status"] != 1:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _failed_tx_detail(w3, req.tx_hash, receipt, "That transaction"))
+    # What it did on the guard (an approval used, a waiting change run), so the waiting list is right now.
+    guard_watch.record_owner_receipt(w3, req.chain_id, wallet, receipt)
 
     def ours(name: str) -> list:
         events = getattr(module.events, name)().process_receipt(receipt, errors=DISCARD)

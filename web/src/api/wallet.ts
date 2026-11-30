@@ -10,7 +10,7 @@ import type {
   DeployRequest,
   OwnerAction,
   OwnerTxConfirmResult,
-  PreparedTx,
+  PreparedOwnerTx,
   RecurringPayments,
   RecurringTxConfirmResult,
   SessionTxConfirmResult,
@@ -136,6 +136,19 @@ function ownerActionRequest(chainId: number, action: OwnerAction): [string, obje
           ]
     case 'void-contacts':
       return ['/api/contacts/void/prepare', { chain_id }]
+    case 'guard':
+      switch (action.action) {
+        case 'run':
+          return ['/api/wallet/guard/prepare', { chain_id, action: 'run', target: action.target, data: action.data }]
+        case 'set_guardian':
+          return ['/api/wallet/guard/prepare', { chain_id, action: 'set_guardian', guardian: action.guardian }]
+        case 'set_wait':
+          return ['/api/wallet/guard/prepare', { chain_id, action: 'set_wait', wait_secs: action.waitSecs }]
+        case 'set_no_wait':
+          return ['/api/wallet/guard/prepare', { chain_id, action: 'set_no_wait', no_wait_bps: action.noWaitBps }]
+        default:
+          return ['/api/wallet/guard/prepare', { chain_id, action: action.action }]
+      }
   }
 }
 
@@ -149,11 +162,13 @@ export function confirmVoidContactsTx(body: { chain_id: number; tx_hash: string 
 
 /**
  * Builds an owner transaction for the user's own wallet to sign. The API test-runs it first, so a
- * change that would fail is refused here (400) with the reason, before the user pays for it.
+ * change that would fail is refused here (400) with the reason, before the user pays for it. On a
+ * wallet with theft protection on, a change the guard holds back answers with no `tx` and a `guard`
+ * block instead: queue it, or get a second key's approval.
  */
 export function prepareOwnerAction(chainId: number, action: OwnerAction, signal?: AbortSignal) {
   const [path, body] = ownerActionRequest(chainId, action)
-  return apiFetch<{ tx: PreparedTx }>(path, { method: 'POST', body, signal })
+  return apiFetch<PreparedOwnerTx>(path, { method: 'POST', body, signal })
 }
 
 /** Waits for an owner transaction. Answers `pending` (HTTP 202) until it has mined. */

@@ -2,7 +2,7 @@
 
 The smart contract layer implements the SessionHandler Protocol as an **ERC-7579 modular account system**: shared infrastructure contracts deployed once per chain, and per-user `SessionHandler` smart wallets deployed on demand through `SHFactory`.
 
-The account (`SessionHandler`) validates its own UserOperations and manages its session keys, which are **passkeys** (P-256 keys on the user's own devices, up to five per wallet). The USD spending cap lives in a single installable **hook** (`SpendingLimitModule`) that meters net portfolio value around every execution, so any ERC-7579 account could reuse it. Every wallet also gets one **executor** (`RecurringPaymentModule`), which sends recurring payments the owner approved once; each payment goes back through the wallet's guard, fee and cap. And every wallet gets one **validator**, **`AgentModule`**, empty until the owner adds an agent: a trading agent with its own key and its own USD limit, whose trades are ordinary UserOps the wallet pays gas for, like a passkey's, run through the same guard, fee and cap.
+The account (`SessionHandler`) validates its own UserOperations and manages its session keys, which are **passkeys** (P-256 keys on the user's own devices, up to five per wallet). The USD spending cap lives in a single installable **hook** (`SpendingLimitModule`) that meters net portfolio value around every execution, so any ERC-7579 account could reuse it. Every wallet also gets one **executor** (`RecurringPaymentModule`), which sends recurring payments the owner approved once; each payment goes back through the wallet's guard, fee and cap. And every wallet gets one **validator**, **`AgentModule`**, empty until the owner adds an agent: a trading agent with its own key and its own USD limit, whose trades are ordinary UserOps the wallet pays gas for, like a passkey's, run through the same guard, fee and cap. Beside them, one per chain, **`OwnerGuard`** offers theft protection for the owner key, chosen at deploy: the owner's changes wait in public, where a guardian or a passkey can cancel them, or run at once with one of those second keys' approval.
 
 ## Contract Overview
 
@@ -16,6 +16,7 @@ src/
 ├── SpendingLimitModule.sol   ← ERC-7579 Hook (type 4 only) — global USD spending cap (net-value metering)
 ├── RecurringPaymentModule.sol ← ERC-7579 Executor (type 2) — owner-approved recurring payments, run by a keeper
 ├── AgentModule.sol            ← ERC-7579 Validator (type 1) — trading agents with their own key and USD limit; on every wallet, empty until the owner adds one
+├── OwnerGuard.sol             ← Opt-in theft protection for the OWNER key: a wait, a no-wait share, a guardian; cancel, freeze, recover. One per chain, no admin
 ├── PayeeGuard.sol             ← Stateless rules the spending hook applies to passkeys' executions (not agents'): pay only owner-signed contacts, call only apps with a check, trade within 12% of the oracle
 ├── appchecks/                 ← IAppCheck contracts, one per app, registered in SHRegistry behind a 2-day delay
 │   ├── AppCheckBase.sol          ← Shared report building, and "parking" (funds paid to the app itself must leave again in the same call)
@@ -42,24 +43,25 @@ src/
     └── MockWeth.sol               ← WETH mock with deposit/withdraw for Anvil
 
 script/
-├── DeploySHProtocol.s.sol     ← Deployment entry point (SHTreasury → SHOracle → agent → SHRegistry → setRegistry → module → setSpendingLimitModule → recurring module → setRecurringPaymentModule → AgentModule → setAgentModule → SHFactory → setFactory)
+├── DeploySHProtocol.s.sol     ← Deployment entry point (SHTreasury → SHOracle → agent → SHRegistry → setRegistry → OwnerGuard → module → setSpendingLimitModule → recurring module → setRecurringPaymentModule → AgentModule → setAgentModule → SHFactory → setFactory)
 ├── Constants.s.sol            ← Chain IDs, canonical addresses, per-network token/Chainlink-feed addresses, Anvil mock prices
 ├── HelperConfig.s.sol         ← Chain-specific configuration resolver (Mainnet, Sepolia, BSC, Arbitrum, Base, Anvil)
 └── SendPackedUserOp.s.sol     ← ERC-7579 UserOp construction and signing helper (single + batch)
 
 test/
 ├── unit/
-│   ├── SHProtocolTest.t.sol            ← Core unit suite: deploy, module lifecycle, metering, approvals, trusted spenders, passkey management (131 tests)
+│   ├── SHProtocolTest.t.sol            ← Core unit suite: deploy, module lifecycle, metering, approvals, trusted spenders, passkey management (132 tests)
 │   ├── TokenCapTest.t.sol              ← Limits in a token's own units: setters, charging, allowed calls, broken tokens
 │   ├── NativeMeteringTest.t.sol        ← ETH/BNB counted or not: the deploy choice, both directions, the switch and WETH with it (22 tests)
 │   ├── SessionGuardTest.t.sol          ← End-to-end guard + session-key auth proof via the real EntryPoint (85 tests)
 │   ├── PasskeyValidationTest.t.sol     ← How a passkey-signed UserOp is validated: what passes, every way it can fail, the op deadline, gas (54 tests)
-│   ├── SHAdminTest.t.sol               ← Admin surface: the SHTreasury ownership graph, the oracle timelock, feed admin (70 tests)
+│   ├── SHAdminTest.t.sol               ← Admin surface: the SHTreasury ownership graph, the oracle timelock, feed admin (74 tests)
 │   ├── RecurringPaymentTest.t.sol      ← RecurringPaymentModule on a real wallet: who may create/cancel, when run pays, guard/fee/cap on each payment, gas (26 tests)
 │   ├── RegistryFeeTest.t.sol           ← The two fees in gwei beside the treasury, setKeeperFee, setRecurringPaymentModule (13 tests)
 │   ├── AgentModuleTest.t.sol           ← AgentModule on a real wallet: who adds/removes agents, signatures, the three rules, both limits, fees, the window, not held to contacts (85 tests)
 │   ├── PayeeGuardTest.t.sol            ← The contact rule and trade floors through the wallet: passes, void, token rules, app checks and their delay, who is held (47 tests)
 │   ├── AppChecksTest.t.sol             ← Each app check's report and refusals, against mocks of the app (29 tests)
+│   ├── OwnerGuardTest.t.sol            ← Theft protection on a real wallet: deploy choices, the queue, every gated call, the brakes, the no-wait share, cancel/freeze, approvals, recovery, turn-off (67 tests)
 │   └── SpendingLimitModuleHarness.sol ← Test harness exposing the module's internal calldata/approval helpers
 ├── utils/
 │   ├── PasskeyHelper.sol               ← A soft passkey: builds WebAuthn assertions the way a browser + authenticator do
@@ -67,7 +69,7 @@ test/
 │   ├── ContactPassHelper.sol           ← Signs contact passes and appends them to execute calldata, as the app does
 │   └── TestAppChecks.sol               ← OpenAppCheck (allows any call) and ScriptedAppCheck (a set report), for tests
 ├── fork/
-│   ├── SHForkTestBase.sol              ← Shared abstract fork suite (32 tests) parameterized per network; V2 venue hooks: swap calldata, _trustedSpenders(), liquidity round-trip, _depositBatch()
+│   ├── SHForkTestBase.sol              ← Shared abstract fork suite (35 tests) parameterized per network; V2 venue hooks: swap calldata, _trustedSpenders(), liquidity round-trip, _depositBatch()
 │   ├── SHUniswapV3ForkTestBase.sol     ← Same suite on Uniswap V3: swaps through SwapRouter02, trusts it and the position manager, and a position round-trip (mint → half out → rest out + burn)
 │   ├── SHMainnetUniswapV3Test.t.sol    ← Mainnet-fork instance (WETH→DAI, V3 0.3%)
 │   ├── SHSepoliaUniswapV3Test.t.sol    ← Sepolia-fork instance (WETH→USDC, V3 0.05%)
@@ -266,13 +268,24 @@ The nonce is a **per-owner** counter held by the factory, not a caller-supplied 
 - A prediction is only valid for **one factory instance** — the deployer is baked into a CREATE2 address, so redeploying `SHFactory` invalidates every previously shown address.
 - Calling `deployWallet` again simply consumes the next nonce and yields another wallet — one EOA may own several. A salt can never repeat, so there is no collision case and no "already deployed" error. **Enforcing one-wallet-per-user is the caller's job**: read `deployCount(owner)` and refuse when it is non-zero, which is a free view rather than a reverted transaction the user pays for. That check means "does this USER have a wallet" only when the user is `msg.sender` — i.e. when they sign their own deploy. A caller deploying on users' behalf from one shared EOA (as `app/deploy_wallet.py` does) sees a counter covering all its users and must track per-user ownership itself.
 
-The factory stores **no** protocol addresses of its own. EntryPoint, both ERC-8004 registries, and both modules are read off the registry at `deployWallet` time, so correcting any of them is a single registry call rather than a factory redeploy. `SHFactory` itself owns only the clone implementation and the wallet index.
+The factory reads the three modules off the registry at `deployWallet` time, so correcting one is a single registry call rather than a factory redeploy. Three things are fixed for its life instead, baked into the clone implementation by the constructor: the EntryPoint (the registry's own immutable), this chain's starting gas ceilings, and the chain's `OwnerGuard`. The guard has no admin and no upgrade, so fixing it into the implementation fixes it for every wallet; `OWNER_GUARD` is also public here, so an indexer can find the one contract whose events carry every wallet's queued changes.
+
+**Theft protection is a deploy choice** (`Protection`, 2026-11-29; see `OwnerGuard.sol`). All zero leaves it off and the wallet behaves exactly as one without it. A wait from 1 hour to 30 days turns it on, with a no-wait share and an optional guardian; turned on with neither a guardian nor a passkey, the whole deploy reverts (`SessionHandler_NoSecondKey`).
 
 ```solidity
 constructor(
-    address owner,      // SHTreasury — the admin root
-    address _registry   // SHRegistry; every other address is read from it at deploy-wallet time
+    address owner,                                  // SHTreasury — the admin root
+    address _registry,                              // SHRegistry; the EntryPoint and the modules are read from it
+    SessionHandler.GasCeilings memory gasCeilings,  // this chain's starting gas ceilings for every wallet
+    address ownerGuard                              // this chain's OwnerGuard, deployed before the factory
 );
+
+/// A deploy's owner-key protection. All zero: off.
+struct Protection {
+    uint32 waitSeconds;   // 0 = off, else 1 hour to 30 days
+    uint16 noWaitBps;     // share of each token's balance the owner may withdraw per day with no wait (100 = 1%)
+    address guardian;     // address(0) = none; protection then needs the passkey
+}
 
 /// Deploys a new SessionHandler owned by msg.sender; forwards msg.value as ETH prefund.
 /// dailyLimitUsd (18 decimals, >= 0), windowDuration (seconds, 1 to 2^24 - 1), watchedTokens (each
@@ -282,6 +295,7 @@ constructor(
 /// owner-only wallet, deadline ignored); every entry in trustedSpenders is granted the
 /// unpriced-approval exemption (may be empty). Both are applied inside initialize(), so no
 /// follow-up owner transaction is needed.
+/// protection turns on theft protection for the owner key (all zero: off).
 /// Salted with (msg.sender, deployCount[msg.sender]), which is consumed here — so calling twice
 /// yields two distinct wallets rather than reverting.
 /// Reverts with SHFactory_SpendingLimitModuleNotSet / SHFactory_RecurringPaymentModuleNotSet
@@ -294,7 +308,8 @@ function deployWallet(
     bytes32 sessionKeyX,
     bytes32 sessionKeyY,
     uint48 sessionKeyValidUntil,
-    address[] calldata trustedSpenders
+    address[] calldata trustedSpenders,
+    Protection calldata protection
 ) external payable whenNotPaused returns (address);
 
 /// The address `owner`'s NEXT deployWallet call will produce, before it is deployed.
@@ -309,6 +324,7 @@ function unpause() external onlyOwner;    // via SHTreasury.unpauseFactory
 
 SHRegistry public immutable REGISTRY;
 address public immutable IMPLEMENTATION;
+address public immutable OWNER_GUARD;
 event WalletDeployed(address indexed walletAddress, address indexed owner);
 ```
 
@@ -383,14 +399,24 @@ EntryPoint → executeUserOp(userOp, userOpHash)
 
 The self-call is **load-bearing**: the hook reads the calls it meters out of `execute` calldata, so calls run any other way would skip its approval tracking, own-unit caps and admin-target check. Through it, a module op gets exactly a passkey op's treatment, protocol fee included and no keeper fee (the wallet paid its own gas). Validator ops are ops the owner did not sign, so they are charged to `sessionGasBudget` like a passkey's.
 
-**Admin-surface guard.** For any non-owner execution (a session-key UserOp through the EntryPoint, or a self-call), `execute` runs `_guardSessionExecution`, which reverts if any single/batch sub-call targets `address(this)` or `address(SH_MODULE)`, and rejects `delegatecall` outright. This is what stops a session key from calling the module's cap setters, self-calling `uninstallModule` to delete the cap, minting more session keys, or delegatecalling arbitrary code. Owner-initiated calls skip the guard.
+**Admin-surface guard.** For any non-owner execution (a session-key UserOp through the EntryPoint, or a self-call), `execute` runs `_guardSessionExecution`, which reverts if any single/batch sub-call targets `address(this)`, `address(SH_MODULE)`, the EntryPoint or `OWNER_GUARD`, and rejects `delegatecall` outright. This is what stops a session key from calling the module's cap setters, self-calling `uninstallModule` to delete the cap, minting more session keys, or delegatecalling arbitrary code. Owner-initiated calls skip the guard.
 
 **Deliberate deviation from stock `AccountERC7579Hooked`,** which makes all three `onlyEntryPointOrSelf`. They are *not* reopened the same way:
 
 - `execute` also accepts the owner directly — still reachable through the EntryPoint (that is how session keys act at all), with `_guardSessionExecution` restraining non-owner callers.
 - `installModule` / `uninstallModule` become plain `onlyOwner`, which is strictly **tighter** than stock: an owner-signed UserOp arrives as `msg.sender == EntryPoint`, not the owner, so these are reachable only by a direct owner call and by **no UserOp at all**. That closes the path where a session key submits a UserOp aimed straight at `installModule` — bypassing `execute`'s guard entirely, since `execute` is never involved — to install a malicious validator or executor and escape the cap.
 
-Session-key management and cap configuration are plain `onlyOwner`. Note that the module also refuses `execute`-routed calls to its own setters for *every* caller, owner included — see `SpendingLimitModule` below.
+Session-key management and cap configuration are `onlyOwner` — `onlyOwnerAfterWait` since 2026-11-29, which is plain `onlyOwner` on a wallet without theft protection (below). Note that the module also refuses `execute`-routed calls to its own setters for *every* caller, owner included — see `SpendingLimitModule` below.
+
+**Owner-key protection (`OWNER_GUARD`, opt-in at deploy, 2026-11-29).** Every wallet names the chain's `OwnerGuard` as an immutable (`ProtocolAddresses.ownerGuard`; the constructor refuses an address with no code), and AgentModule and RecurringPaymentModule ask the wallet for it, so a module can never consult a different guard than its wallet does. With the deploy's `waitSeconds` at 0 nothing changes: the guard returns at once (≈5k gas per owner change). With a wait set (`initialize` calls `OWNER_GUARD.setup` last, and reverts `SessionHandler_NoSecondKey` with neither a guardian nor a passkey):
+
+- **`onlyOwnerAfterWait`** — `onlyOwner`, then `OWNER_GUARD.check(address(this), msg.data)` — guards 21 functions: `transferOwnership`, `renounceOwnership`, `installModule`, `uninstallModule`, `setDailyLimit`, `setWindowDuration`, `setNativeMetering`, `removeWatchedToken`, `setTokenCap`, `removeTokenCap`, `addTrustedSpender`, `enableAllowList`, `toggleAllowList`, `addAllowedTarget`, `addAllowedTargets`, `setMaxOpGasCost`, `setSessionGasBudget`, `addSession`, `removeSession`, `removeAllSessions` and `unpause`. Removing passkeys waits too: they are second keys, and a thief must not be able to strip them. The modifier's body is one private function, since inlining it 21 times would cost bytes the contract can't spare.
+- **The owner branch of `execute`** asks `check` the same way; **`withdraw`** asks `checkWithdraw(token, amount, msg.data)` before it sends anything (the no-wait share, then the queue).
+- **The brakes stay plain `onlyOwner`**: `pause`, `addWatchedToken`, `removeTrustedSpender`, `removeAllowedTarget`. They only tighten, so a user racing a thief must never wait for them.
+- **The owner's own UserOps are refused** (`_authenticate`: a 65-byte owner signature passes only while `!OWNER_GUARD.isOn(this)`): one would run `execute` through the EntryPoint, a path the guard never sees. The guard's slot is keyed by this wallet, so reading it in validation stays within ERC-7562's storage rules.
+- **The guard is on the session denylist** (`_requireUnrestrictedTarget`) beside the wallet, the hook and the EntryPoint: it keys a wallet by `msg.sender`, so a passkey, agent or executor reaching it as the wallet could use up the wallet's entries, or set up protection with a guardian of its choosing.
+- **`recoverOwner(newOwner)`** — only `OWNER_GUARD` may call it, from its `recover` (the guardian and a passkey together). No owner check, on purpose.
+- **`isPasskeySignature(hash, signature)`** — the passkey check a UserOp gets, with the key's deadline compared here; the guard asks it for a passkey's cancel, freeze, approval or recovery. Never reverts on a bad signature.
 
 **Up to five passkeys, one per device, and each expires.** `addSession(qx, qy, validUntil)` authorizes a passkey; a key the wallet already holds is **renewed** instead (its deadline overwritten, `SessionAdded` emitted, no new slot). `removeSession(keyId)` revokes one and reverts `SessionHandler_UnknownSessionKey` for a key the wallet does not hold, so a stale id never reads as a successful revoke; `removeAllSessions()` is the panic button (a no-op when empty). `getSessions()` lists every held key with its deadline — the answer to "which keys does this wallet trust?" — and `isSessionActive(keyId)` compares with `<=` to match the EntryPoint exactly (an op is still valid in the second that equals the deadline). Keys are identified by `sessionKeyId(qx, qy) = keccak256(abi.encode(qx, qy))`, derived rather than assigned, so the app, the contract and an indexer agree without asking each other.
 
@@ -403,13 +429,15 @@ Within its window a key is still a bare signer with no per-key target/selector s
 **Nothing is trusted unless the deployer says so.** `initialize` grants exactly the `trustedSpenders` the caller passed — an empty array leaves the list empty, and every approval of a token the oracle can't price (a BSC LP token for `removeLiquidity`, a token added by address for a swap or a deposit) then fails until the owner grants a spender. This is *not* a return to the old deploy-time auto-trust of `SHRegistry.router()`: that was protocol config choosing the venue, whereas this list comes from the deploying caller. Which venue a wallet trades on stays the owner's choice.
 
 ```solidity
-/// Passed ONCE, when SHFactory's constructor creates the implementation. The two become
+/// Passed ONCE, when SHFactory's constructor creates the implementation. The three become
 /// immutables of the implementation's code, which every clone runs, so no wallet stores them.
 struct ProtocolAddresses {
     address entryPoint;
     address registry;
+    address ownerGuard;   // OWNER_GUARD: must have code
 }
-constructor(ProtocolAddresses memory protocol);
+struct GasCeilings { uint80 maxOpGasCost; uint80 sessionGasBudget; }   // this chain's defaults, both > 0
+constructor(ProtocolAddresses memory protocol, GasCeilings memory gasCeilings);
 
 /// Called once by SHFactory on each freshly cloned wallet, for the per-wallet settings.
 /// Installs the recurring-payment module as an EXECUTOR (no data), then the spending module as a
@@ -421,6 +449,7 @@ struct InitConfig {
     address owner;
     address spendingLimitModule;
     address recurringPaymentModule;
+    address agentModule;
     int256 dailyLimitUsd;
     uint256 windowDuration;
     address[] watchedTokens;
@@ -429,38 +458,46 @@ struct InitConfig {
     bytes32 sessionKeyY;
     uint48 sessionKeyValidUntil; // the key's deadline; same rules as addSession (ignored for (0, 0))
     address[] trustedSpenders;   // may be empty; granted AFTER the hook is installed
+    uint32 waitSeconds;          // owner-key protection: 0 = off (the next two ignored), else 1 hour to 30 days
+    uint16 noWaitBps;            // share of each token's balance the owner may withdraw per day with no wait (100 = 1%)
+    address guardian;            // address(0) = none; protection then needs the passkey above
 }
 
 function initialize(InitConfig calldata cfg) external;
 
+// Owner-key protection (see OwnerGuard.sol below)
+OwnerGuard public immutable OWNER_GUARD;
+function recoverOwner(address newOwner) external;   // OWNER_GUARD only
+function isPasskeySignature(bytes32 hash, bytes calldata signature) external view returns (bool);
+
 // Execution + module admin (owner escape hatch)
 function execute(bytes32 mode, bytes calldata executionCalldata) public payable override whenNotPaused;   // EntryPoint, the account itself or the owner
 function executeFromExecutor(bytes32 mode, bytes calldata executionCalldata) public payable override;    // installed executors only: guard + protocol fee + keeper fee, then the hooked _execute
-function installModule(uint256 moduleTypeId, address module, bytes calldata initData) public override onlyOwner;
-function uninstallModule(uint256 moduleTypeId, address module, bytes calldata deInitData) public override onlyOwner;
+function installModule(uint256 moduleTypeId, address module, bytes calldata initData) public override onlyOwnerAfterWait;
+function uninstallModule(uint256 moduleTypeId, address module, bytes calldata deInitData) public override onlyOwnerAfterWait;
 
 // Passkey session keys (owner-only to change). sessionValidUntil MUST stay on storage slot 9.
 uint256 public constant MAX_SESSION_KEYS = 5;
 uint48  public constant MAX_SESSION_TTL = 90 days;
 mapping(bytes32 keyId => uint48 validUntil) public sessionValidUntil;   // 0 = not held
 function sessionKeyId(bytes32 qx, bytes32 qy) public pure returns (bytes32);   // keccak256(abi.encode(qx, qy))
-function addSession(bytes32 qx, bytes32 qy, uint48 validUntil) external onlyOwner;   // add OR renew
-function removeSession(bytes32 keyId) external onlyOwner;    // unknown id reverts
-function removeAllSessions() external onlyOwner;             // empty: no-op
+function addSession(bytes32 qx, bytes32 qy, uint48 validUntil) external onlyOwnerAfterWait;   // add OR renew
+function removeSession(bytes32 keyId) external onlyOwnerAfterWait;    // unknown id reverts
+function removeAllSessions() external onlyOwnerAfterWait;             // empty: no-op
 function getSessions() external view returns (bytes32[] memory keyIds, uint48[] memory validUntils);
 function isSessionActive(bytes32 keyId) public view returns (bool);   // held && now <= validUntil
 
 // Spending-cap config passthroughs (owner-only; call the module as this account)
-function setDailyLimit(int256 dailyLimitUsd) external onlyOwner;
-function setWindowDuration(uint256 windowDuration) external onlyOwner;
+function setDailyLimit(int256 dailyLimitUsd) external onlyOwnerAfterWait;
+function setWindowDuration(uint256 windowDuration) external onlyOwnerAfterWait;
 /// Switches native metering, and moves wrappedNative (WETH/WBNB) on or off the watched list with
 /// it in the same call; address(0) moves the flag only.
-function setNativeMetering(bool metered, address wrappedNative) external onlyOwner;
+function setNativeMetering(bool metered, address wrappedNative) external onlyOwnerAfterWait;
 function addWatchedToken(address token) external onlyOwner;
-function removeWatchedToken(address token) external onlyOwner;
-function setTokenCap(address token, uint256 limit) external onlyOwner;   // in the token's own units
-function removeTokenCap(address token) external onlyOwner;
-function addTrustedSpender(address spender) external onlyOwner;
+function removeWatchedToken(address token) external onlyOwnerAfterWait;
+function setTokenCap(address token, uint256 limit) external onlyOwnerAfterWait;   // in the token's own units
+function removeTokenCap(address token) external onlyOwnerAfterWait;
+function addTrustedSpender(address spender) external onlyOwnerAfterWait;
 function removeTrustedSpender(address spender) external onlyOwner;
 
 // Cap views
@@ -471,10 +508,10 @@ function getTokenCap(address token) external view returns (bool capped, uint256 
 function getRemainingBudget() external view returns (int256);          // remaining USD this window
 function getUsdValue(address token, uint256 amount) public view returns (int256);
 
-// Owner-only account functions
+// Owner-only account functions (pause is a brake: it never waits)
 function pause() external onlyOwner;
-function unpause() external onlyOwner;
-function withdraw(address token, uint256 amount, address to) external onlyOwner;   // ERC20 or ETH; bypasses the hook
+function unpause() external onlyOwnerAfterWait;
+function withdraw(address token, uint256 amount, address to) external onlyOwner;   // ERC20 or ETH; bypasses the hook; asks OWNER_GUARD.checkWithdraw
 
 // No ERC-8004 (or any other outside protocol) surface: the wallet is protocol-agnostic. A review
 // is an ordinary execute() call to the Reputation Registry; the app reads the registry addresses
@@ -487,20 +524,20 @@ uint256 public immutable DEFAULT_MAX_OP_GAS_COST;
 uint256 public immutable DEFAULT_SESSION_GAS_BUDGET;
 uint256 public constant SESSION_GAS_WINDOW = 1 days;
 uint80 public maxOpGasCost;                     // per UserOp; up to ~1.2M ETH
-function setMaxOpGasCost(uint256 newMax) external onlyOwner;   // rejects 0 and > type(uint80).max
+function setMaxOpGasCost(uint256 newMax) external onlyOwnerAfterWait;   // rejects 0 and > type(uint80).max
 uint80 public sessionGasBudget;                 // per window, across every op the owner didn't sign
 uint128 public sessionGasSpent;                 // ...spent so far this window
 uint48 public sessionGasWindowStart;
-function setSessionGasBudget(uint256 newBudget) external onlyOwner;   // rejects 0 and > type(uint80).max
+function setSessionGasBudget(uint256 newBudget) external onlyOwnerAfterWait;   // rejects 0 and > type(uint80).max
 function sessionGasRemaining() external view returns (uint256);
 
 // Optional session-key target allowlist (THREAT_MODEL 3.13), off by default. Confines calls to
 // listed CONTRACTS: while it is on, an address with no code passes whether listed or not.
 bool public sessionAllowlistEnabled;
-function enableAllowList(address[] calldata targets) external onlyOwner;  // add + turn on, one tx
-function toggleAllowList(bool enabled) external onlyOwner;      // refuses to enable while empty
-function addAllowedTarget(address target) external onlyOwner;
-function addAllowedTargets(address[] calldata targets) external onlyOwner;
+function enableAllowList(address[] calldata targets) external onlyOwnerAfterWait;  // add + turn on, one tx
+function toggleAllowList(bool enabled) external onlyOwnerAfterWait;      // refuses to enable while empty
+function addAllowedTarget(address target) external onlyOwnerAfterWait;
+function addAllowedTargets(address[] calldata targets) external onlyOwnerAfterWait;
 function removeAllowedTarget(address target) external onlyOwner;
 function sessionTargetAllowlist(address target) external view returns (bool);  // listed?
 function allowedTargetCount() external view returns (uint256);
@@ -515,7 +552,7 @@ event AllowedTargetAdded(address indexed target);
 event AllowedTargetRemoved(address indexed target);
 ```
 
-> **Shared values are immutables; per-wallet values are packed storage.** `ENTRY_POINT` and `REGISTRY` are the same for every wallet a factory deploys, so they are immutables of the implementation (set via `ProtocolAddresses`) and cost nothing to read. `SH_MODULE` stays in each wallet's storage because the operator can change the registry's module, and each wallet keeps the one it was deployed with. The rest is packed: `sessionAllowlistEnabled` and `maxOpGasCost` (`uint80`) share a slot with the inherited `_hook` and `_paused`, and `SH_MODULE` has a slot to itself. A session-key UserOp therefore reads two of these slots instead of five (allowlist lookups aside). The allowlist is an OpenZeppelin `EnumerableSet` so `getAllowedTargets` can return it whole; it takes two slots, which puts the `sessionValidUntil` mapping in slot 9 — `app/bundler.py`'s `SESSION_VALID_UNTIL_SLOT` must match, since a key's deadline lives at `keccak256(abi.encode(keyId, uint256(9)))` and the bundler overrides exactly that word (`PasskeyValidationTest.test_slot9_isSessionValidUntil` pins it). The key list (`_sessionKeys`, an `EnumerableSet`) takes slots 10–11, and the gas budget's three fields (`sessionGasSpent`, `sessionGasWindowStart`, `sessionGasBudget`) share slot 12, after them, so slot 9 doesn't move. `forge inspect SessionHandler storageLayout` shows the assignment.
+> **Shared values are immutables; per-wallet values are packed storage.** `ENTRY_POINT`, `REGISTRY` and `OWNER_GUARD` are the same for every wallet a factory deploys, so they are immutables of the implementation (set via `ProtocolAddresses`) and cost nothing to read. `SH_MODULE` stays in each wallet's storage because the operator can change the registry's module, and each wallet keeps the one it was deployed with. The rest is packed: `sessionAllowlistEnabled` and `maxOpGasCost` (`uint80`) share a slot with the inherited `_hook` and `_paused`, and `SH_MODULE` has a slot to itself. A session-key UserOp therefore reads two of these slots instead of five (allowlist lookups aside). The allowlist is an OpenZeppelin `EnumerableSet` so `getAllowedTargets` can return it whole; it takes two slots, which puts the `sessionValidUntil` mapping in slot 9 — `app/bundler.py`'s `SESSION_VALID_UNTIL_SLOT` must match, since a key's deadline lives at `keccak256(abi.encode(keyId, uint256(9)))` and the bundler overrides exactly that word (`PasskeyValidationTest.test_slot9_isSessionValidUntil` pins it). The key list (`_sessionKeys`, an `EnumerableSet`) takes slots 10–11, and the gas budget's three fields (`sessionGasSpent`, `sessionGasWindowStart`, `sessionGasBudget`) share slot 12, after them, so slot 9 doesn't move. `forge inspect SessionHandler storageLayout` shows the assignment.
 
 > **Two gas ceilings.** `maxOpGasCost` bounds one UserOp: `_authenticate` prices the op's own gas fields against it, and `validateUserOp` bounds the prefund transfer too. `sessionGasBudget` bounds all of them: every UserOp the owner did not sign is charged its prefund top-up (`missingAccountFunds`) against a budget that refills every `SESSION_GAS_WINDOW` (24 hours), and validation reverts with `SessionHandler_SessionGasBudgetExceeded(spent, budget)` past it. Without it, a stolen key running its own bundler could pack many ops, each just under the per-op ceiling, into one `handleOps` and collect all their gas. The charge is the top-up, not the op's maximum price, so an ordinary op uses up about what it really cost. That is only safe because `_authenticate` refuses any op whose `callData` calls `validateUserOp` itself (`SessionHandler_SelfValidationCall`), the one way a key could otherwise have the account pay a prefund outside validation. The window reads `block.timestamp` during validation, which ERC-7562 bans for public bundlers; the protocol bundles every op itself (`app/bundler.py`), so it holds.
 
@@ -706,7 +743,7 @@ mapping(address => uint256) public scheduleCount;   // ids run 1..scheduleCount,
 mapping(address => uint48)  public generation;      // bumped by onUninstall
 ```
 
-**Who can do what — the property it rests on.** Creating and cancelling are owner-only, by the owner's EOA calling the module directly. A session key (passkey) acts *as the wallet*, so anything it routes through `execute` reaches the module with `msg.sender == wallet`, which is never the owner: a key cannot create a schedule that would keep paying after the key expires. A wallet that owns itself is refused for the same reason. This means a schedule needs MetaMask on the dashboard; the assistant and Telegram can only send the user a link. `run` is open to anyone, because the schedule fixes token, recipient, amount and timing — the caller only picks the moment, and only within the due window.
+**Who can do what — the property it rests on.** Creating and cancelling are owner-only, by the owner's EOA calling the module directly. A session key (passkey) acts *as the wallet*, so anything it routes through `execute` reaches the module with `msg.sender == wallet`, which is never the owner: a key cannot create a schedule that would keep paying after the key expires. A wallet that owns itself is refused for the same reason. This means a schedule needs MetaMask on the dashboard; the assistant and Telegram can only send the user a link. `run` is open to anyone, because the schedule fixes token, recipient, amount and timing — the caller only picks the moment, and only within the due window. On a wallet with theft protection on, `createSchedule` also asks the wallet's `OwnerGuard` (`OWNER_GUARD().check`): a new schedule keeps paying, so it waits in the queue, with this module as the target, or carries a second key's approval. `cancelSchedule` never waits.
 
 **One payment per `run`, no pile-up.** If periods are missed (paused wallet, no funds, over the cap, keeper down), the next `run` pays **one** instalment and moves `nextDue` to the first point on the schedule's grid (`firstDue + k × interval`) still in the future. Catching up would let a stalled schedule drain a wallet in one burst. When `nextDue` passes `end`, the schedule is deleted after that payment (`RecurringPaymentExecuted(…, nextDue = 0)`).
 
@@ -779,7 +816,7 @@ function getAgent(address account, address agent) external view
     returns (Agent memory info, uint256 spentUsd, uint256 remainingUsd, bool active);
 ```
 
-**Who can do what.** As with recurring payments, adding an agent or changing its limit or expiry needs the owner's EOA calling the module directly; a passkey acts *as the wallet* and is refused. `removeAgent` also accepts the wallet itself, so a passkey can stop an agent without the owner wallet — and an op the agent already signed then fails when it runs, even later in the same bundle (`preExecute` re-checks). `onInstall` takes nothing, because anything acting as the wallet can call a module's `onInstall` directly. `addAgent` needs the module installed as a validator and native metering on. An agent can never sign a message for the wallet: `isValidSignatureWithSender` always answers "invalid" (ERC-1271 signatures such as Permit2 grants could move tokens around the limit).
+**Who can do what.** As with recurring payments, adding an agent or changing its limit or expiry needs the owner's EOA calling the module directly; a passkey acts *as the wallet* and is refused. On a wallet with theft protection on, `addAgent` and `updateAgent` also ask the wallet's `OwnerGuard` (an agent is spending power): they wait in its queue, with this module as the target, or carry a second key's approval. `removeAgent` never waits. `removeAgent` also accepts the wallet itself, so a passkey can stop an agent without the owner wallet — and an op the agent already signed then fails when it runs, even later in the same bundle (`preExecute` re-checks). `onInstall` takes nothing, because anything acting as the wallet can call a module's `onInstall` directly. `addAgent` needs the module installed as a validator and native metering on. An agent can never sign a message for the wallet: `isValidSignatureWithSender` always answers "invalid" (ERC-1271 signatures such as Permit2 grants could move tokens around the limit).
 
 **What an agent's trade may do.** Any call the wallet's guard allows a passkey, on any exchange or protocol and to any address (the user's choice: agents are not held to the PayeeGuard's contacts, app checks or floors), plus three rules of its own, all checked in **validation**, so a rule-breaking op is refused before it costs anything, with the rule's error in the EntryPoint's `AA23 reverted`:
 1. **Native ETH/BNB must be metered** (`Config.nativeMetered`), checked on every op, so an owner who turns it off stops their agents until it is back on.
@@ -799,6 +836,104 @@ The calls are read out of the callData exactly as the wallet's `execute` and the
 **Errors** (prefixed `AgentModule_`): `NotOwner(account, caller)`, `NotInstalled(account)`, `NativeNotMetered(account)`, `InvalidAgent(agent)`, `InvalidLimit`, `InvalidExpiry(validUntil, latest)`, `TooManyAgents(account)`, `AlreadyAdded(account, agent)`, `UnknownAgent(account, agent)`, `NotAnAgentOp`, `UnsupportedMode(mode)`, `TargetNotAllowed(target)`, `UncountedToken(token, selector)`, `AgentLimitExceeded(spentUsd, limitUsd)`, `NoTradeOpen(account)`.
 
 **Events:** `AgentAdded`, `AgentUpdated`, `AgentRemoved(account, agent, by)`, `AgentsCleared`, and `AgentExecuted(account, agent, userOpHash, chargedUsd, feeUsd, spentUsd)` for every trade (the op hash matches the EntryPoint's `UserOperationEvent`), which the backend turns into a notification.
+
+---
+
+## `OwnerGuard.sol` — theft protection for the owner key (2026-11-29)
+
+The owner key is the one key the spending cap doesn't bind, so a stolen one could empty the wallet at once. `OwnerGuard` slows it down, **only for wallets that ask**: the deploy chooses a **wait** (1 hour to 30 days), a **no-wait share** of each token the owner may still withdraw at once per day, and a **guardian** — an address the user holds apart from the owner key. The wallet's passkeys count as second keys too. A wallet that chose nothing is untouched: every check returns at once. One guard per chain serves every wallet, keyed by the wallet; it has **no owner, no admin and no upgrade**. A wallet is protected only by the guard its implementation names (`SessionHandler.OWNER_GUARD`, an immutable). Threat analysis: THREAT_MODEL §3.9 and §4.15.
+
+**How an owner change gets through.** With protection on, every owner-only change that could move money, add a key or loosen a limit asks `check(account, data)` with its own calldata just before it runs (the wallet's `onlyOwnerAfterWait`, the owner branch of `execute`, AgentModule's `addAgent`/`updateAgent`, RecurringPaymentModule's `createSchedule`; the guard's own setters ask themselves). It passes in one of two ways, and either is used up:
+
+```
+check(account, data)                                  msg.sender = the contract about to run the call ("target")
+ ├─ protection off                          → return
+ ├─ data ends in an approval footer ("MOG1") → a second key's signature over (account, target, the call without
+ │                                             the footer, deadline)? use it up, emit Approved → return
+ │                                             malformed or wrong → revert (never falls back to the queue)
+ ├─ frozen                                  → revert OwnerGuard_Frozen
+ └─ an entry queued for exactly (account, target, data, epoch), ready, not expired → delete it, emit EntryUsed
+                                               none → MustWait(id) · too early → NotReady(id, readyAt) · > 7 days late → Expired(id)
+```
+
+- **Queue, then wait.** The owner calls `queue(account, target, data)` with the plain call; `Queued` publishes it whole, so anyone watching can alert the user. After `waitSeconds` the owner sends the same call again, within `READY_FOR` (7 days) — after that it must be queued again, so a forgotten change can't be run months later by whoever holds the key then. Refused while frozen (unfreezing would void it anyway); the same live call can't be queued twice (`AlreadyQueued`). `target` is the contract that will run it and ask: the wallet, a module, or the guard itself for its setters. `check` uses only entries queued for its own caller, so no contract can spend an entry meant for another.
+- **Or a second key's approval, in the same transaction.** The owner's calldata carries the approval at its end: `call ‖ uint8 kind ‖ signature ‖ uint48 deadline ‖ uint16 approvalLength ‖ "MOG1"`. Solidity's decoder ignores trailing bytes, so the wallet's function runs unchanged. `kind` 1 is the guardian (ECDSA, or ERC-1271 for a contract guardian; not accepted when the guardian is also the owner), 2 a passkey (`qx ‖ qy ‖ assertion`, checked by the wallet's `isPasskeySignature`). It signs EIP-712 `Approve(address account,address target,bytes32 dataHash,uint48 deadline)` in the domain `("OwnerGuard", "1", chainId, guard)`. Each approval is single-use (`_usedApprovals`, by digest) and carries **no epoch, on purpose**: a freeze sent by whoever holds the third key must not be able to void an approval on its way in. Why a footer and not a separate approve transaction: anything that takes two transactions can be raced, and the third key would cancel each change before its approval landed.
+
+**Who can do what, per wallet.**
+
+| Who | What |
+|---|---|
+| The owner | `queue` and run a change once ready; run any change at once with an approval attached; `withdraw` up to the no-wait share with no wait; `setGuardian` / `setWait` / `setNoWaitBps` (after the wait or with an approval; a new wait applies to changes queued after it); `unfreeze` and `cancelTurnOff` (approval only); `requestTurnOff`, then `turnOff` |
+| The guardian, or a passkey, alone | Cancel anything queued (`cancel(id)` from the guardian; `cancelSigned` with either's signature, which **anyone may send**); freeze (`freeze` / `freezeSigned`) |
+| The guardian and a passkey together | `recover(account, newOwner, deadline, passkeySignature)`: the guardian sends it with a passkey's signature, and the wallet's `recoverOwner` hands it over at once. Clears the freeze and any turn-off request, bumps the epoch. `newOwner` can't be zero, the wallet or the guardian |
+| Nobody | The brakes never ask the guard: `pause`, `addWatchedToken`, `removeTrustedSpender`, `removeAllowedTarget`, `removeAgent`, `cancelSchedule`, `voidContactPasses` only tighten |
+
+**Freeze.** Bumps the epoch (every queued entry's id includes it, so all of them are void at once), stops the no-wait withdrawals, and makes every change need an approval, until the owner and a second key `unfreeze` (which bumps the epoch again, so it starts clean). Signed: `Freeze(address account,uint40 epoch,uint48 deadline)`; `Cancel(bytes32 id,uint48 readyAt,uint48 deadline)` — `readyAt` tells a re-queued call apart from the cancelled one; `Recover(address account,address newOwner,uint40 epoch,uint48 deadline)`. The epoch makes the freeze and recovery signatures single-use. The guard signs only EIP-712 digests of its own, which no UserOp hash can equal, so a passkey signature made for one can't be used for the other.
+
+**The no-wait share.** `withdraw` asks `checkWithdraw(token, amount, data)`: an approval first; refused while frozen; then the allowance; then, past it, an entry queued for exactly that withdrawal. The first withdrawal of a token in a window notes the wallet's balance of it (read by the guard, so the wallet can't misreport it); the owner may take up to `noWaitBps` of that note within `NO_WAIT_WINDOW` (24 hours from that withdrawal), each token on its own. No prices, so it works for every token the same way. The cap is computed from the **current** share, so lowering it applies at once, to the current window too. Sending tokens in first to raise the note doesn't help a thief: what they send in is held back by the same share. Packed per (wallet, token): `start (48) | used (104) | snapshot (104)`; a start of 0 means no window yet.
+
+**The owner alone can always leave.** `requestTurnOff` starts `TURN_OFF_DELAY` (30 days, the longest wait); `turnOff` then works for `READY_FOR`. A freeze doesn't stop it; only `cancelTurnOff` (owner + a second key) or a recovery does. A pending request keeps its time — it can't be asked again, so a thief holding the same key can't keep pushing the real owner's way out back. `turnOff` with an approval is instant. Turning off resets the settings but keeps the epoch, bumped, so turning protection on again later starts clean.
+
+**Turning it on.** `setup(waitSeconds, noWaitBps, guardian)`, keyed by `msg.sender`, refused while on. The wallet calls it last in `initialize` when the deploy chose a wait, after the passkey grant, and reverts `SessionHandler_NoSecondKey` with neither a guardian nor a passkey — nobody could cancel what a stolen owner key queued. The guardian can't be the wallet or its owner.
+
+```solidity
+uint32  public constant MIN_WAIT = 1 hours;
+uint32  public constant MAX_WAIT = 30 days;
+uint256 public constant READY_FOR = 7 days;          // a ready change (or turn-off) must run within this
+uint256 public constant NO_WAIT_WINDOW = 1 days;
+uint256 public constant TURN_OFF_DELAY = 30 days;
+uint8   public constant KIND_GUARDIAN = 1;
+uint8   public constant KIND_PASSKEY = 2;
+bytes4  public constant APPROVAL_MAGIC = 0x4d4f4731;  // "MOG1"
+
+struct Protection { address guardian; uint32 waitSeconds; uint16 noWaitBps; bool frozen; uint40 epoch; }  // one slot; waitSeconds 0 = off
+struct Entry { address account; uint48 readyAt; }                                                          // one slot
+
+// The wallet
+function setup(uint32 waitSeconds, uint16 noWaitBps, address guardian) external;
+function check(address account, bytes calldata data) external;                       // wallet and modules
+function checkWithdraw(address token, uint256 amount, bytes calldata data) external; // the wallet's withdraw
+
+// The owner
+function queue(address account, address target, bytes calldata data) external returns (bytes32 id);
+function setGuardian(address account, address guardian) external;   // after the wait, or with an approval
+function setWait(address account, uint32 waitSeconds) external;      // "
+function setNoWaitBps(address account, uint16 noWaitBps) external;   // "
+function unfreeze(address account) external;                          // with an approval only
+function requestTurnOff(address account) external;
+function cancelTurnOff(address account) external;                     // with an approval only
+function turnOff(address account) external;                           // with an approval, or alone once a request is ready
+
+// Second keys
+function cancel(bytes32 id) external;                                 // the guardian
+function cancelSigned(bytes32 id, uint48 deadline, bytes calldata approval) external;        // anyone sends
+function freeze(address account) external;                            // the guardian
+function freezeSigned(address account, uint48 deadline, bytes calldata approval) external;   // anyone sends
+function recover(address account, address newOwner, uint48 deadline, bytes calldata passkeySignature) external;  // the guardian
+
+// Views
+function protectionOf(address account) external view returns (Protection memory);
+function isOn(address account) external view returns (bool);
+function entryId(address account, address target, bytes calldata data) external view returns (bytes32);  // current epoch
+function entryOf(bytes32 id) external view returns (Entry memory);
+function turnOffAt(address account) external view returns (uint48);
+function approvalUsed(bytes32 digest) external view returns (bool);
+function noWaitRemaining(address account, address token) external view returns (uint256);  // max while off; 0 frozen
+function approvalDigest(address account, address target, bytes calldata data, uint48 deadline) external view returns (bytes32);
+function cancelDigest(bytes32 id, uint48 deadline) external view returns (bytes32);
+function freezeDigest(address account, uint48 deadline) external view returns (bytes32);
+function recoverDigest(address account, address newOwner, uint48 deadline) external view returns (bytes32);
+```
+
+An entry's id is `keccak256(abi.encode(account, target, keccak256(data), epoch))`. The guard lists nothing; the app keeps what is waiting from the `Queued` / `EntryUsed` / `Cancelled` events (docs/app.md).
+
+**Gas** (in the call frame, plus about 2.6k for the cold call into the guard): protection off ≈ 5k per owner change; a no-wait withdrawal ~5–6k later in a window, ~15k at a new window, ~35k the first ever for a token; `queue` ~37k; running a ready entry ~5k; an approval ~40k (guardian) or ~51k (passkey). Sizes: `OwnerGuard` 11,948 bytes; `SessionHandler` 23,419 bytes with it, 1,157 under the limit.
+
+**Errors** (prefixed `OwnerGuard_`): `Off`, `AlreadyOn`, `InvalidWait`, `InvalidNoWait`, `InvalidGuardian`, `InvalidNewOwner`, `InvalidTarget`, `NotOwner`, `NotGuardian`, `InvalidApproval`, `SignatureExpired`, `ApprovalUsed`, `AlreadyQueued`, `MustWait(id)`, `NotReady(id, readyAt)`, `Expired(id)`, `Frozen`, `NeedsApproval`, `UnknownEntry`, `NotFrozen`, `NoTurnOffRequest`, `TurnOffAlreadyRequested`, `TurnOffNotReady`, `TurnOffExpired`. The app words every one (`contract_errors.py`).
+
+**Events:** `ProtectionOn`, `ProtectionOff`, `GuardianChanged`, `WaitChanged`, `NoWaitChanged`, `Queued(account, id, target, data, readyAt)` — the alert a user must see — `EntryUsed`, `Cancelled(account, id, by)`, `Approved(account, target, data, by)`, `Frozen(account, by, epoch)`, `Unfrozen`, `Recovered(account, newOwner, epoch)`, `TurnOffRequested(account, turnOffAt)`, `TurnOffCancelled`, `NoWaitWithdrawal(account, token, amount, remaining)`. `by` is the key kind (1 guardian, 2 passkey).
+
+**What it does not stop.** A thief with the owner key takes up to the no-wait share of each token per window until someone freezes (twice that around a window's end). Any two keys together can do anything. Passkeys still sign UserOps as before, bounded by the cap and the contacts rather than by the guard. A plain call whose last four bytes happen to spell "MOG1" can't run on a protected wallet without an approval.
 
 ---
 
@@ -855,11 +990,12 @@ Orchestrates deployment of all shared infrastructure. Individual `SessionHandler
 4b. Deploy this chain's app checks (`_deployAppChecks`): `WrappedNativeCheck` (WBNB on BSC, WETH elsewhere) and `ReputationCheck` everywhere; `SwapRouter02Check` and `V3PositionManagerCheck` on the Uniswap V3 chains; `V2RouterCheck` for PancakeSwap on BSC; nothing more on a bare Anvil node. Each reads its app at construction.
 5. Deploy `SHRegistry(address(treasury), protocolFeeBounds, keeperFeeBounds, address(treasury), address(oracle), …, agentId, appChecks)` — owned by the treasury and paying fees to it; the starting app checks are registered with no delay (no wallet exists yet).
 6. Call `treasury.setRegistry(address(registry))` — write-once, fixing the pairing.
+6a. Deploy `OwnerGuard()` — no owner, no constructor arguments, nothing to register: the factory bakes it into the wallet implementation (step 8), and the modules ask each wallet for it.
 6b. Deploy `PayeeGuard(address(registry))`, then `SpendingLimitModule(address(registry), address(payeeGuard))` — wired to the **registry**, from which it resolves the current oracle on every valuation (no interpreter). Must come after the registry: its constructor reads `priceOracle()` off it.
 7. Call `treasury.setSpendingLimitModule(address(module))` — the module could not be a registry constructor argument (see the registry section), so it is registered here.
 7b. Deploy `RecurringPaymentModule()` (no constructor arguments) and call `treasury.setRecurringPaymentModule(address(recurringModule))`.
 7c. Deploy `AgentModule()` (no constructor arguments: it reads all it needs from each wallet) and call `treasury.setAgentModule(address(agentModule))`. Every wallet the factory deploys then installs it as a validator. The app reads its address off the registry (`agentModule()`).
-8. Deploy `SHFactory(address(treasury), address(registry), GasCeilings(maxOpGasCost, sessionGasBudget))` — owner, registry, and this chain's starting gas ceilings from `HelperConfig`. Every address a wallet needs is read off the registry, so the factory stores none of them. It deploys the `SessionHandler` implementation it clones from internally, with the gas ceilings as that implementation's defaults.
+8. Deploy `SHFactory(address(treasury), address(registry), GasCeilings(maxOpGasCost, sessionGasBudget), address(ownerGuard))` — owner, registry, this chain's starting gas ceilings from `HelperConfig`, and the guard. The modules are read off the registry per deploy. It deploys the `SessionHandler` implementation it clones from internally, with the gas ceilings as that implementation's defaults and the guard as its `OWNER_GUARD`.
 9. Call `treasury.setFactory(address(factory))` — records the factory on the registry for off-chain discoverability.
 
 No `transferOwnership` step is needed anywhere, and at no point does the deployer EOA own a live contract other than the treasury.
@@ -912,9 +1048,9 @@ function generateUnsignedBatchUserOp(
 
 ## Test Suite
 
-Totals: **528** unit (133 protocol + 85 guard + 54 passkey + 70 admin + 42 token cap + 22 native metering + 26 recurring payments + 81 agents + 15 registry fees) + **13** invariants, all local (`forge test --no-match-path "test/fork/*"`), and **22–26** fork tests per network on mainnet, BSC, Arbitrum and Base, plus Sepolia. All passing.
+Totals: **678** unit (132 protocol + 85 session guard + 54 passkey + 74 admin + 42 token cap + 22 native metering + 26 recurring payments + 85 agents + 15 registry fees + 47 PayeeGuard + 29 app checks + 67 owner guard) + **13** invariants, all local (`forge test --no-match-path "test/fork/*"`), and **35** shared fork tests per network on mainnet, BSC, Arbitrum and Base, plus Sepolia (Arbitrum and Base add their sequencer-gate tests). Counts as of 2026-11-30.
 
-**`test/unit/SHProtocolTest.t.sol` (133 tests)** — deploy/factory config (every wallet gets the recurring executor and the agent validator; the factory refuses while either is unset), module lifecycle (install/uninstall/reinstall, `isModuleType` hook-only), config setters (limit/window/watched-token cap, non-owner reverts), passkey management (add/renew, the curve and expiry checks, the cap of five and the sweep of expired keys, remove/remove-all, `getSessions`), **net-value metering** (transfer pricing, inflow-offset within a tx, no-banked-credit across txs, window roll, per-token staleness isolation), **approvals** (unlimited rejected, standing reverts, consumed-in-same-tx passes, partial reverts, approve-then-zero), **trusted spenders** (Option C: unpriced approval allowed when trusted / reverts when untrusted, unlimited still rejected, standing still reverts, remove reinstates the price gate, uninstall clears), plus the harness calldata/approval-classifier tests. Uses a `MockSpender` to consume allowances mid-batch.
+**`test/unit/SHProtocolTest.t.sol` (132 tests)** — deploy/factory config (every wallet gets the recurring executor and the agent validator; the factory refuses while either is unset), module lifecycle (install/uninstall/reinstall, `isModuleType` hook-only), config setters (limit/window/watched-token cap, non-owner reverts), passkey management (add/renew, the curve and expiry checks, the cap of five and the sweep of expired keys, remove/remove-all, `getSessions`), **net-value metering** (transfer pricing, inflow-offset within a tx, no-banked-credit across txs, window roll, per-token staleness isolation), **approvals** (unlimited rejected, standing reverts, consumed-in-same-tx passes, partial reverts, approve-then-zero), **trusted spenders** (Option C: unpriced approval allowed when trusted / reverts when untrusted, unlimited still rejected, standing still reverts, remove reinstates the price gate, uninstall clears), plus the harness calldata/approval-classifier tests. Uses a `MockSpender` to consume allowances mid-batch.
 
 **`test/unit/TokenCapTest.t.sol` (42 tests)** — limits in a token's own units, on a token with a feed and one without: the setters and their refusals, one meter per token, charging (netting within a transaction, a balance drop with no call to the token, the window roll, a cap of 0), buying and selling a capped token, the calls a capped token may receive, and a token whose `balanceOf` fails: it blocks what reads it, can't skip being charged, can always be removed, and doesn't stop a plain send.
 
@@ -928,9 +1064,11 @@ Expiry is proved through the same real `handleOps` path: a key past its deadline
 
 > **Gotcha:** the vendored account-abstraction is EntryPoint **v0.9**, whose `nonReentrant` requires `tx.origin == msg.sender` — tests must submit `handleOps` with a two-arg `vm.prank(bundler, bundler)` (EOA bundler) or it reverts `Reentrancy()`.
 
-**`test/fork/SHForkTestBase.sol` (32 tests, abstract)** + thin per-network instances: **`SHMainnetUniswapV3Test`** (mainnet, WETH→DAI), **`SHSepoliaUniswapV3Test`** (Sepolia, WETH→USDC), **`SHArbitrumUniswapV3Test`** and **`SHBaseUniswapV3Test`** (WETH→USDC, plus the sequencer-gate tests), all swapping through Uniswap V3's SwapRouter02 via **`SHUniswapV3ForkTestBase`**, and **`SHPancakeswapV2Test`** (BSC, USDT→WBNB→LINK multi-hop on PancakeSwap V2). Each suite forks its own chain in `setUp` (`vm.createSelectFork(vm.rpcUrl(...))`, URLs from foundry.toml's `[rpc_endpoints]`). Runs identically against the real router, live Chainlink feeds, and the canonical EntryPoint: wallet deploys with cap config, `deployWallet` seeding the chain's default spenders (`_trustedSpenders()`: SwapRouter02 and the position manager on the V3 networks, PancakeSwap's router on BSC — from Constants.s.sol, as `constants.get_default_spenders` seeds them in the app), each asserted trusted; net-value metering at live prices; budget-exceeded reverts atomically; a real **session-key swap** metered by net portfolio change; standing/unlimited approvals rejected on a real DEX; a session op targeting the module reverts; a revoked key fails validation; on a wallet that doesn't count native, a native send isn't charged and selling a counted token for native at live prices charges its full value; and a **liquidity round-trip** (`_liquidityRoundTrip()`, whose body depends on the venue). On BSC it is `addLiquidity → removeLiquidity`, proving the unpriced LP-token approval flows through the trusted router (the router creates the pair where there is no direct pool). On the V3 networks it is a position, every step a session-key UserOp through the real EntryPoint: approve both tokens, `mint`, approve both back to 0; then `decreaseLiquidity` by half and `collect`; then the rest, `collect` and `burn`. It checks the wallet holds the NFT (the position manager mints with a plain `_mint`, so a SessionHandler without `onERC721Received` can), the deposit is metered, no allowance is left, and neither withdrawal is metered — they need no approval, since the wallet owns the position. Metering assertions are computed from actual balance diffs priced through the deployed oracle, so they hold despite testnet pool-ratio divergence. **Agents** (`test_agent_*`, the `AgentModule` the factory installed, one agent added by the owner, every trade a UserOp through the real EntryPoint): a swap charges the wallet's limit the net value lost and the agent's limit that plus the fee; a native-in swap is charged net, the wallet paying the value, the protocol fee and the op's gas (counted in its gas budget) in native; a deposit into the venue (`_depositBatch()`: a V2 `addLiquidity`, or step 1 of the V3 round-trip) is charged at what went in; a listed token the wallet doesn't count can be neither sent nor approved (refused in validation, `AA23`); the agent's own limit stops a transfer the wallet's would allow (in execution, nothing moves); and the gas of the same swap from an agent and from a passkey, both whole `handleOps`.
+**`test/fork/SHForkTestBase.sol` (35 tests, abstract)** + thin per-network instances: **`SHMainnetUniswapV3Test`** (mainnet, WETH→DAI), **`SHSepoliaUniswapV3Test`** (Sepolia, WETH→USDC), **`SHArbitrumUniswapV3Test`** and **`SHBaseUniswapV3Test`** (WETH→USDC, plus the sequencer-gate tests), all swapping through Uniswap V3's SwapRouter02 via **`SHUniswapV3ForkTestBase`**, and **`SHPancakeswapV2Test`** (BSC, USDT→WBNB→LINK multi-hop on PancakeSwap V2). Each suite forks its own chain in `setUp` (`vm.createSelectFork(vm.rpcUrl(...))`, URLs from foundry.toml's `[rpc_endpoints]`). Runs identically against the real router, live Chainlink feeds, and the canonical EntryPoint: wallet deploys with cap config, `deployWallet` seeding the chain's default spenders (`_trustedSpenders()`: SwapRouter02 and the position manager on the V3 networks, PancakeSwap's router on BSC — from Constants.s.sol, as `constants.get_default_spenders` seeds them in the app), each asserted trusted; net-value metering at live prices; budget-exceeded reverts atomically; a real **session-key swap** metered by net portfolio change; standing/unlimited approvals rejected on a real DEX; a session op targeting the module reverts; a revoked key fails validation; on a wallet that doesn't count native, a native send isn't charged and selling a counted token for native at live prices charges its full value; and a **liquidity round-trip** (`_liquidityRoundTrip()`, whose body depends on the venue). On BSC it is `addLiquidity → removeLiquidity`, proving the unpriced LP-token approval flows through the trusted router (the router creates the pair where there is no direct pool). On the V3 networks it is a position, every step a session-key UserOp through the real EntryPoint: approve both tokens, `mint`, approve both back to 0; then `decreaseLiquidity` by half and `collect`; then the rest, `collect` and `burn`. It checks the wallet holds the NFT (the position manager mints with a plain `_mint`, so a SessionHandler without `onERC721Received` can), the deposit is metered, no allowance is left, and neither withdrawal is metered — they need no approval, since the wallet owns the position. Metering assertions are computed from actual balance diffs priced through the deployed oracle, so they hold despite testnet pool-ratio divergence. **Agents** (`test_agent_*`, the `AgentModule` the factory installed, one agent added by the owner, every trade a UserOp through the real EntryPoint): a swap charges the wallet's limit the net value lost and the agent's limit that plus the fee; a native-in swap is charged net, the wallet paying the value, the protocol fee and the op's gas (counted in its gas budget) in native; a deposit into the venue (`_depositBatch()`: a V2 `addLiquidity`, or step 1 of the V3 round-trip) is charged at what went in; a listed token the wallet doesn't count can be neither sent nor approved (refused in validation, `AA23`); the agent's own limit stops a transfer the wallet's would allow (in execution, nothing moves); and the gas of the same swap from an agent and from a passkey, both whole `handleOps`. **Theft protection** (`test_ownerGuard_*`, a wallet deployed with protection on): the owner withdraws the no-wait share of every token the network's config names, and the native coin, at once, and no more; a queued withdrawal runs after the wait; and a passkey's approval runs one at once.
 
-**`test/unit/SHAdminTest.t.sol` (70 tests)** — the admin surface: the SHTreasury-rooted ownership graph (direct calls to the registry, oracle or factory revert; everything goes through a treasury passthrough), the two-day oracle timelock, and SHOracle's feed admin.
+**`test/unit/OwnerGuardTest.t.sol` (67 tests)** — `OwnerGuard` on real wallets from the factory, passkey signatures from the soft passkey. Deploy: settings stored and announced, off by default with the owner unrestricted, refused with no second key, a passkey alone counts as one, bad settings refused; `setup` refused while on and touching only its caller. The queue: a gated call must wait, runs once after the wait, only the exact call, only for its own target, expires after `READY_FOR`; **every** gated function waits and runs after the wait, the brakes never wait, the modules wait to grant and never to stop, the owner's `execute` waits, the owner's UserOps are refused while on, no passkey or agent can reach the guard, and only the guard can call `recoverOwner`. The no-wait share: of each token at once, the balance noted once per window, inflating the balance never pays (also fuzzed), a 0% share always waits, a queued withdrawal past it, odd tokens, a lowered share applying at once, and the owner alone staying within the share (fuzzed). Cancel and freeze by the guardian, by a guardian's or a passkey's signature (single use), and by nobody else; unfreeze needs two keys. Approvals by passkey and by guardian run at once, single use, bound to the call and the target, expire, only the owner sends them, a guardian that is also the owner is refused, past the share, on the modules, and a malformed footer reverts; two keys beat a stolen guardian. Recovery needs the guardian and a live passkey and refuses bad new owners. Turn-off: at once with two keys, alone after the delay and unstoppable by one key, called off only by two, not pushed back by asking again, expiring, and back on again starting clean. Ten mutations of the guard's rules were each caught (2026-11-29).
+
+**`test/unit/SHAdminTest.t.sol` (74 tests)** — the admin surface: the SHTreasury-rooted ownership graph (direct calls to the registry, oracle or factory revert; everything goes through a treasury passthrough), the two-day oracle timelock, and SHOracle's feed admin.
 
 > **Gotcha:** `SHAdminTest` sits right at solc's legacy-assembler limit — adding a few tests made it fail with *"Internal compiler error: Tag too large for reserved space"*. New registry tests go in `RegistryFeeTest` instead.
 
@@ -938,7 +1076,7 @@ Expiry is proved through the same real `handleOps` path: a key past its deadline
 
 > **Gotcha:** never write `uint256 start = block.timestamp;` before a `vm.warp` — the optimizer treats `TIMESTAMP` as constant within a call and may re-read it after the warp, shifting every expected date. Use a constant start and warp to it.
 
-**`test/unit/AgentModuleTest.t.sol` (81 tests)** — `AgentModule` on a real wallet, every trade a real UserOp through `handleOps`. Every wallet has it as a validator. Adding: the owner only (a stranger, a passkey through `execute` — exact error and through real `handleOps` — and a self-owned wallet refused), installed, native metered, bad agents and terms, no duplicates, at most three, `onInstall` adds nothing. Updating keeps the epoch; a passkey can't raise. Removing: the owner, or a passkey through a real UserOp; swap-and-pop keeps the rest findable; uninstall removes all. Trades: both limits, the protocol fee and no keeper fee, the treasury, the event, the wallet's gas budget charged; a deposit into another protocol and a plain ETH send are charged; the owner's and a passkey's spend isn't the agent's; the gas budget is shared with the passkeys; two lanes in one bundle. Signatures: other keys (the owner's included), every field of the op (callData, gas, epoch, deadline, the agent named), every wrong length (0, 64, 65, 94, 96), another chain, another module instance, replay (`AA25`), a passed or zero deadline, the agent's expiry capping the deadline, removal voiding old ops, `hashOperation` against Forge's own EIP-712 encoder, and no message signing (ERC-1271). Unknown (any epoch named), removed, uninstalled, paused, other modes, the wallet's guard (limit module, EntryPoint); an agent-signed op calling `execute` directly is never shown to the module; inside `executeUserOp` only `execute`; an agent removed earlier in the same bundle. The wallet's route, with a validator that approves everything: an owner op never reaches a module, `executeUserOp` refuses the owner's op, a passkey's op and any caller but the EntryPoint, runs only `execute`, needs `executeUserOp` in the callData, gives the self-call the guard, the fee and the hook (a standing approval refused), refuses an uninstalled validator, and passes a module's revert on. The hooks: `postExecute` alone refused, a trade leaves nothing open, a removed agent isn't written back, the wallet calling them only adds to a spend, a stranger reaches only its own. Rule 1, rule 2 (every listed function, inside a batch, a capped token, buying an uncounted token but not selling it), rule 3 (the hooks included). The agent's limit, the wallet's limit, fees stopping empty ops, the window (rolling inside the trade, started by another trade), a lowered limit, and a fuzz test of the limits. Plus the gas of one agent op beside a passkey op (`-vv`). 33 rules (11 in the wallet's route, 22 in the module) were each broken on purpose and the suite failed every time; one more break (accepting signatures longer than 95 bytes) changes nothing, since ECDSA recovery refuses them anyway.
+**`test/unit/AgentModuleTest.t.sol` (85 tests)** — `AgentModule` on a real wallet, every trade a real UserOp through `handleOps`. Every wallet has it as a validator. Adding: the owner only (a stranger, a passkey through `execute` — exact error and through real `handleOps` — and a self-owned wallet refused), installed, native metered, bad agents and terms, no duplicates, at most three, `onInstall` adds nothing. Updating keeps the epoch; a passkey can't raise. Removing: the owner, or a passkey through a real UserOp; swap-and-pop keeps the rest findable; uninstall removes all. Trades: both limits, the protocol fee and no keeper fee, the treasury, the event, the wallet's gas budget charged; a deposit into another protocol and a plain ETH send are charged; the owner's and a passkey's spend isn't the agent's; the gas budget is shared with the passkeys; two lanes in one bundle. Signatures: other keys (the owner's included), every field of the op (callData, gas, epoch, deadline, the agent named), every wrong length (0, 64, 65, 94, 96), another chain, another module instance, replay (`AA25`), a passed or zero deadline, the agent's expiry capping the deadline, removal voiding old ops, `hashOperation` against Forge's own EIP-712 encoder, and no message signing (ERC-1271). Unknown (any epoch named), removed, uninstalled, paused, other modes, the wallet's guard (limit module, EntryPoint); an agent-signed op calling `execute` directly is never shown to the module; inside `executeUserOp` only `execute`; an agent removed earlier in the same bundle. The wallet's route, with a validator that approves everything: an owner op never reaches a module, `executeUserOp` refuses the owner's op, a passkey's op and any caller but the EntryPoint, runs only `execute`, needs `executeUserOp` in the callData, gives the self-call the guard, the fee and the hook (a standing approval refused), refuses an uninstalled validator, and passes a module's revert on. The hooks: `postExecute` alone refused, a trade leaves nothing open, a removed agent isn't written back, the wallet calling them only adds to a spend, a stranger reaches only its own. Rule 1, rule 2 (every listed function, inside a batch, a capped token, buying an uncounted token but not selling it), rule 3 (the hooks included). The agent's limit, the wallet's limit, fees stopping empty ops, the window (rolling inside the trade, started by another trade), a lowered limit, and a fuzz test of the limits. Plus the gas of one agent op beside a passkey op (`-vv`). 33 rules (11 in the wallet's route, 22 in the module) were each broken on purpose and the suite failed every time; one more break (accepting signatures longer than 95 bytes) changes nothing, since ECDSA recovery refuses them anyway.
 
 **`test/unit/RegistryFeeTest.t.sol` (15 tests)** — both fees and all four bounds deployed as whole gwei and in order; the treasury and both fees packed in slot 7 (read with `vm.load`); `feeConfig`; `setKeeperFee` through the treasury, bounds and owner checks; non-whole-gwei fees refused, never rounded; `setRecurringPaymentModule` and `setAgentModule` reach only wallets deployed afterwards and refuse zero and strangers; the keeper fee's zero floor; the constructor's gwei and range rules for both fees.
 

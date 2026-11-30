@@ -258,7 +258,8 @@ def prepare_void_contacts(req: VoidContactsRequest, user_id: int = Depends(get_c
     module = _limit_module(w3, wallet)
     fn = module.functions.voidContactPasses(wallet.address)
     voided_at = module.functions.contactsVoidedAt(wallet.address).call()
-    return {**_prepare_owner_tx(w3, owner, fn, req.chain_id), "action": "void_contacts", "voided_at": voided_at}
+    prepared = _prepare_owner_tx(w3, owner, fn, req.chain_id, wallet.address)
+    return {**prepared, "action": "void_contacts", "voided_at": voided_at}
 
 
 @router.post("/api/contacts/void/confirm")

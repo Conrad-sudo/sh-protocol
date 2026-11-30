@@ -19,6 +19,7 @@ the tables, so `from db import get_wallet_address` works wherever it did before 
   transactions  the History tab's records
   recurring     recurring payments: the schedules on each wallet's RecurringPaymentModule
   agents        trading agents: each wallet's agents' names, and what they were last seen spending
+  guard         owner-key protection: guard events, changes queued on a wallet, the keeper's place
   feedback      what users tell the team about the app (the bot's /feedback)
 """
 import json
@@ -168,6 +169,7 @@ from db.transactions import (  # noqa: E402 -- after get_db, which these modules
     get_owner_transaction,
     get_pending_transactions,
     get_transaction,
+    get_transaction_by_hash,
     get_transactions,
     get_unread_movement_rows,
     get_wallet_tx_hashes,
@@ -244,6 +246,20 @@ from db.sign_requests import (  # noqa: E402 -- after get_db, which these module
     save_sign_build,
     set_sign_request_message,
     set_sign_request_token,
+)
+from db.guard import (  # noqa: E402 -- after get_db, which these modules import
+    get_guard_entry,
+    get_guard_events,
+    get_guard_watch,
+    get_unnotified_guard_events,
+    get_waiting_guard_entries,
+    get_wallet_holders,
+    has_recovery_claim,
+    mark_guard_event_notified,
+    rebind_owner_addr,
+    record_guard_log,
+    save_guard_watch,
+    save_recovery_claim,
 )
 from db.agents import (  # noqa: E402 -- after get_db, which these modules import
     add_agent_row,

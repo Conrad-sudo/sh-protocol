@@ -170,7 +170,8 @@ contract AgentModuleTest is Test {
                     sessionKey.qx,
                     sessionKey.qy,
                     uint48(block.timestamp + 30 days),
-                    new address[](0)
+                    new address[](0),
+                    SHFactory.Protection(0, 0, address(0))
                 ))
         );
 

@@ -340,7 +340,7 @@ def test_routes():
     installed = {"module": module}
     routes.recurring.recurring.module_for_wallet = lambda w3_, chain_id, wallet_: installed["module"]
 
-    def fake_prepare(w3_, owner_, fn, chain_id):
+    def fake_prepare(w3_, owner_, fn, chain_id, account=None):
         calls.append(fn)
         return {"tx": {"to": MODULE}}
 

@@ -112,7 +112,8 @@ contract RecurringPaymentTest is Test {
         vm.prank(owner);
         wallet = SessionHandler(
             payable(factory.deployWallet(
-                    DAILY_LIMIT, WINDOW, watched, true, sessionKey.qx, sessionKey.qy, _deadline(), new address[](0)
+                    DAILY_LIMIT, WINDOW, watched, true, sessionKey.qx, sessionKey.qy, _deadline(), new address[](0),
+                    SHFactory.Protection(0, 0, address(0))
                 ))
         );
 

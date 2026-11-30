@@ -10,6 +10,7 @@ import { DevicesPanel } from '../components/controls/DevicesPanel'
 import { EmergencyPanel } from '../components/controls/EmergencyPanel'
 import { RecurringPanel } from '../components/controls/RecurringPanel'
 import { SpendingPanel } from '../components/controls/SpendingPanel'
+import { TheftProtectionPanel } from '../components/controls/TheftProtectionPanel'
 import { TokenCapsPanel } from '../components/controls/TokenCapsPanel'
 import { TokensPanel } from '../components/controls/TokensPanel'
 import type { Confirmation } from '../components/controls/types'
@@ -25,7 +26,8 @@ const TITLE = 'Controls'
 const DESCRIPTION = "Your wallet's rules. Your owner wallet signs every change."
 
 /**
- * Everything the owner can change about the wallet: the brake, the devices that approve payments,
+ * Everything the owner can change about the wallet: the brake, theft protection for the owner key
+ * (whose second-key actions work without the owner wallet), the devices that approve payments,
  * the trading agents, the limit, what it counts, and the payments it makes by itself. Plus the AI
  * apps connected to the account, which are the account's rather than one wallet's, so they show even
  * with no wallet yet.
@@ -79,6 +81,7 @@ function Controls({ wallet }: { wallet: WalletState }) {
       <div className="mf-dashboard">
         <OwnerWalletBar wallet={wallet} readiness={readiness} fork={chain?.fork ?? false} />
         <EmergencyPanel {...panel} />
+        <TheftProtectionPanel {...panel} chain={chain} />
         <DevicesPanel {...panel} />
         <ConnectedAppsPanel />
         <AgentsPanel {...panel} chain={chain} />

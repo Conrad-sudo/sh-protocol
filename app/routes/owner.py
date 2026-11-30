@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound
 
+import guard_watch
 import tx_history
 from auth import get_current_user
 from constants import (
@@ -27,6 +28,7 @@ from db import (
     get_token_address,
     resolve_token,
 )
+from owner_guard import guard_of
 from routes.deps import (
     CONFIRM_POLL_TIMEOUT_SECS,
     DEFAULT_SESSION_TTL_SECS,
@@ -35,11 +37,11 @@ from routes.deps import (
     _load_wallet_for_chain,
     _require_owner,
     _resolve_chain,
-    _revert_reason,
-    _to_json_tx,
     _tx_seen,
     session_deadline,
 )
+# Every owner action is built here; the other routers import it from this module.
+from routes.owner_tx import _prepare_owner_tx
 from userop import read_sessions, session_block
 
 router = APIRouter()
@@ -111,42 +113,6 @@ class TxConfirmRequest(BaseModel):
 
     chain_id: int
     tx_hash: str
-
-
-def _prepare_owner_tx(w3: Web3, owner: str, fn, chain_id: int) -> dict:
-    """
-    Simulates an owner call, then builds it as an unsigned transaction for the browser to sign.
-
-    The eth_call runs first and is the whole point: it surfaces the contract's own revert reason
-    (NotEnoughBalance, TokenNotPriced, EnforcedPause, …) as a 400 the UI can show, instead of letting
-    the user discover it by paying for a reverting transaction. build_transaction would estimate gas
-    and fail anyway, but with a far less useful message.
-
-    @param w3        A Web3 bound to `chain_id`.
-    @param owner     The EOA that will sign, used as `from` for both the call and the transaction.
-    @param fn        A bound web3 contract function, ready to call.
-    @param chain_id  The chain, stamped into the transaction so it cannot be replayed elsewhere.
-    @return          {"tx": <hex-encoded unsigned tx>}.
-    @raises HTTPException 400 with the revert reason if the simulation fails.
-    """
-    try:
-        fn.call({"from": owner})
-    except Exception as e:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, f"This transaction would fail: {_revert_reason(e)}"
-        )
-
-    try:
-        tx = fn.build_transaction({
-            "from": owner,
-            # The user's own wallet signs, so unlike the bot's path (where tx_sender hands out
-            # nonces under a lock) the real nonce has to be here.
-            "nonce": w3.eth.get_transaction_count(owner),
-            "chainId": chain_id,
-        })
-    except Exception as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Could not build the transaction: {_revert_reason(e)}")
-    return {"tx": _to_json_tx(tx)}
 
 
 def _resolve_withdraw_token(w3: Web3, user_id: int, chain_id: int, token: str) -> tuple[str, int]:
@@ -241,6 +207,13 @@ def prepare_withdraw(req: WithdrawRequest, user_id: int = Depends(get_current_us
     prepared = _prepare_owner_tx(
         w3, owner, wallet.functions.withdraw(token_address, amount, to), req.chain_id
     )
+    if prepared.get("guard") is not None:
+        # Past the no-wait share: say how much of this token can still leave at once, so the owner can
+        # take that now and queue the rest.
+        guard = guard_of(w3, wallet)
+        if guard is not None:
+            remaining = guard.functions.noWaitRemaining(wallet.address, token_address).call()
+            prepared["guard"]["no_wait_remaining_base_units"] = str(remaining)
     return {**prepared, "token_address": token_address, "amount_base_units": str(amount)}
 
 
@@ -441,6 +414,8 @@ def confirm_owner_tx(req: TxConfirmRequest, response: Response, user_id: int = D
             status.HTTP_400_BAD_REQUEST,
             _failed_tx_detail(w3, req.tx_hash, receipt, "That transaction"),
         )
+    # What it did on the guard (an approval used, a waiting change run), so the waiting list is right now.
+    guard_watch.record_owner_receipt(w3, req.chain_id, wallet, receipt)
 
     config = read_spending_config(wallet)
     return {
@@ -682,6 +657,7 @@ def confirm_session_key(req: TxConfirmRequest, response: Response, user_id: int 
             status.HTTP_400_BAD_REQUEST,
             _failed_tx_detail(w3, req.tx_hash, receipt, "That transaction"),
         )
+    guard_watch.record_owner_receipt(w3, req.chain_id, wallet, receipt)
 
     invalidate_cache(user_id)
     return {"status": "confirmed", "session": session_block(user_id, read_sessions(wallet))}

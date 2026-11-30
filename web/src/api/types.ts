@@ -53,6 +53,8 @@ export interface PreparedTx {
   value?: string
   gas?: string
   chainId?: string
+  /** The address it was built for, when the API says. */
+  from?: string
 }
 
 /** POST /api/deploy body. The user id is never sent — the API takes it from the token. */
@@ -77,6 +79,21 @@ export interface DeployRequest {
   key_id: string | null
   /** How long that passkey may approve payments, in seconds. */
   session_ttl_secs: number
+  /** Theft protection for the owner key; left out for none (the owner key then acts at once). */
+  protection?: ProtectionRequest
+}
+
+/**
+ * Theft protection chosen at deploy (routes/deploy.py ProtectionRequest). It needs a second key: a
+ * guardian, or the passkey the deploy approves (`key_id`).
+ */
+export interface ProtectionRequest {
+  /** How long an owner change waits, in seconds (1 hour to 30 days). */
+  wait_secs: number
+  /** The share of each token's balance the owner key alone may take a day, in basis points (100 = 1%). */
+  no_wait_bps: number
+  /** An address the user holds apart from the owner key; null for none (passkeys are the only second keys). */
+  guardian: string | null
 }
 
 export interface DeployPrepared {
@@ -85,6 +102,216 @@ export interface DeployPrepared {
   watched_tokens: string[]
   tx: PreparedTx
 }
+
+/**
+ * A wallet's theft protection on its guard (owner_guard.Protection.as_json). With it on, an owner
+ * change that could move money or loosen a limit waits `wait_secs`, or runs at once with a second
+ * key's approval: the guardian's, or a passkey the wallet trusts.
+ */
+export interface Protection {
+  on: boolean
+  /** Null: no guardian, so the wallet's passkeys are its only second keys and recovery is off. */
+  guardian: string | null
+  /** 0 while off. */
+  wait_secs: number
+  /** The share of each token's balance the owner key alone may take a day, in basis points. */
+  no_wait_bps: number
+  /** A second key froze it: nothing can be queued and every owner change needs a second key. */
+  frozen: boolean
+  /** Bumped by a freeze, an unfreeze, a recovery or a turn-off; every older waiting change is void. */
+  epoch: number
+}
+
+/** Why the guard held an owner change back (owner_guard.Refusal). */
+export type GuardReason =
+  | 'must_wait'
+  | 'waiting'
+  | 'expired'
+  | 'frozen'
+  | 'needs_approval'
+  | 'already_queued'
+  | 'no_turn_off_request'
+  | 'turn_off_not_ready'
+  | 'turn_off_expired'
+  | 'turn_off_already_requested'
+
+/**
+ * An owner change the guard holds back, in place of its transaction (routes/owner_tx.py guard_answer).
+ * Both ways forward start from its exact call (`target`, `data`): queueing it (`queue_tx`, where
+ * waiting is possible), or a second key's approval attached to it (POST /api/wallet/guard/sign/options).
+ */
+export interface GuardBlock {
+  reason: GuardReason
+  /** What the guard said, in words, with the ways forward. */
+  message: string
+  /** The wallet. */
+  account: string
+  guard: string | null
+  /** The contract the call runs on: the wallet, one of its modules, or the guard itself. */
+  target: string
+  /** The owner's plain calldata. */
+  data: string
+  entry_id: string | null
+  wait_secs: number
+  /** Unix seconds: when a queued change, or a requested turn-off, can run. */
+  ready_at: number | null
+  /** How long a ready change stays runnable before it expires. */
+  ready_for_secs: number
+  /** The transaction that queues the change, already test-run; null where it can't be queued. */
+  queue_tx: PreparedTx | null
+  protection: Protection
+  /** A withdrawal only: how much of this token can still leave at once, in its smallest unit. */
+  no_wait_remaining_base_units?: string
+}
+
+/** An owner action's prepare: its transaction, or the guard's block instead of one. */
+export type PreparedOwnerTx = { tx: PreparedTx; guard?: undefined } | { tx: null; guard: GuardBlock }
+
+/** Which contract a waiting change runs on, and so where its Run is confirmed. */
+export type GuardRunsOn = 'wallet' | 'guard' | 'agents' | 'recurring'
+
+/** One change waiting on the guard, from GET /api/wallet/{chain_id}/guard. */
+export interface GuardEntry {
+  id: string
+  target: string
+  runs_on: GuardRunsOn
+  data: string
+  /** What it does, in words. */
+  description: string
+  queued_tx: string | null
+  /** Unix seconds. */
+  queued_at: number | null
+  /** Unix seconds: when it can run. */
+  ready_at: number
+  /** Unix seconds: when it stops being runnable, and has to be queued again. */
+  expires_at: number
+  ready: boolean
+  /** The /guard page for cancelling it, as the Telegram alert links it. */
+  cancel_url: string
+}
+
+/** Something the guard did on this wallet, worded by the server; `text` is null when it couldn't be. */
+export interface GuardEvent {
+  event: string
+  text: string | null
+  tx_hash: string
+  /** Unix seconds; null when not known. */
+  mined_at: number | null
+  block: number
+}
+
+/** GET /api/wallet/{chain_id}/guard. A wallet made before theft protection has `available` false. */
+export interface GuardState {
+  available: boolean
+  guard: string | null
+  protection: Protection
+  /** Unix seconds: when a requested turn-off works; 0 for none. */
+  turn_off_at: number
+  entries: GuardEntry[]
+  events: GuardEvent[]
+  limits: {
+    min_wait_secs: number
+    max_wait_secs: number
+    ready_for_secs: number
+    turn_off_delay_secs: number
+    bps: number
+  }
+  /** The /guard page that freezes the wallet. Absent without a guard. */
+  freeze_url?: string
+}
+
+/** One of the owner's own guard transactions (POST /api/wallet/guard/prepare). */
+export type GuardAction =
+  | 'queue'
+  | 'run'
+  | 'set_guardian'
+  | 'set_wait'
+  | 'set_no_wait'
+  | 'unfreeze'
+  | 'request_turn_off'
+  | 'cancel_turn_off'
+  | 'turn_off'
+
+/** What a second key signs: an owner call so it runs now, a waiting change's cancel, a freeze, or a recovery. */
+export type SecondKeyPurpose = 'approve' | 'cancel' | 'freeze' | 'recover'
+
+/** The EIP-712 typed data a second key signs (owner_guard.typed_data): plain JSON, bytes32 as 0x hex. */
+export interface GuardTypedData {
+  types: Record<string, { name: string; type: string }[]>
+  primaryType: 'Approve' | 'Cancel' | 'Freeze' | 'Recover'
+  domain: { name: string; version: string; chainId: number; verifyingContract: string }
+  message: Record<string, string | number>
+}
+
+/** POST /api/wallet/guard/sign/options. */
+export interface SignOptions {
+  purpose: SecondKeyPurpose
+  /** Unix seconds: the signature's deadline, which the answer repeats. */
+  deadline: number
+  /** The EIP-712 digest: what a passkey signs (its challenge) and the guard checks. */
+  digest: string
+  /** For the guardian's wallet (eth_signTypedData_v4). */
+  typed_data: GuardTypedData
+  guardian: string | null
+  /** The passkey prompt, or null when none of the account's passkeys is on this wallet. */
+  passkey: PasskeyPrompt | null
+  /** A recovery's first step: what the NEW owner key signs. Null for the other purposes. */
+  consent: RecoveryConsent | null
+}
+
+/**
+ * The new owner's consent to a recovery: that it takes over this Mitfah account along with the
+ * wallet. Signed as a plain message (personal_sign), free. Only Mitfah checks it: without it the
+ * account doesn't follow the wallet, so nobody can pull a stranger's address into their account.
+ */
+export interface RecoveryConsent {
+  message: string
+  /** Unix seconds; the consent is good for half an hour from then. Sent back with the signature. */
+  issued_at: number
+}
+
+/** A second key's answer to SignOptions, sent with the request it answers. */
+export type SecondKeyAnswer = { credential: PasskeyAssertionJSON } | { signature: string }
+
+/** What a second key signs for, as POST /api/wallet/guard/sign/options takes it. */
+export type GuardSignRequest =
+  | { purpose: 'approve'; target: string; data: string }
+  | { purpose: 'cancel'; entry_id: string }
+  | { purpose: 'freeze' }
+  | { purpose: 'recover'; new_owner: string }
+
+/** POST /api/wallet/guard/approval/attach: the owner's call with the approval on its end. */
+export interface AttachedApproval {
+  tx: PreparedTx
+  approved_by: 'passkey' | 'guardian'
+}
+
+/** POST /api/wallet/guard/signed/prepare: a second key's cancel or freeze, for `from` to send and pay for. */
+export interface SignedGuardTx {
+  tx: PreparedTx
+  from: string
+  /** kind || signature, for sending it some other way. */
+  approval: string
+  purpose: 'cancel' | 'freeze'
+}
+
+/** POST /api/wallet/guard/recover/prepare: the recovery, for the guardian to send. */
+export interface RecoverTx {
+  tx: PreparedTx
+  from: string
+  passkey_signature: string
+}
+
+/** POST /api/wallet/guard/confirm: 202 while pending; once mined, the protection as it is now. */
+export type GuardConfirmResult =
+  | { status: 'pending'; tx_hash: string; seen?: boolean }
+  | {
+      status: 'confirmed'
+      tx_hash: string
+      /** A recovery's new owner: the account now signs in as this address. */
+      recovered: string | null
+      state: GuardState | null
+    }
 
 /**
  * POST /api/deploy/confirm: 202 while the transaction is pending, 200 once it has mined. `seen` as in
@@ -393,6 +620,11 @@ export interface WalletState {
   balances: TokenBalance[]
   /** The wallet's Uniswap V3 positions. Always empty on a network that doesn't use Uniswap V3. */
   positions: Position[]
+  /**
+   * Theft protection for the owner key, in brief (GET /api/wallet/{chain_id}/guard has the rest).
+   * Null for a wallet made before it existed; absent from an older server.
+   */
+  protection?: Protection | null
 }
 
 /**
@@ -457,6 +689,16 @@ export type OwnerAction =
    * contacts signed again afterwards. Sent to the wallet's spending-limit module.
    */
   | { kind: 'void-contacts' }
+  /**
+   * One of the owner's own theft-protection transactions (POST /api/wallet/guard/prepare). `run` is a
+   * waiting change's own call, so it carries the change's `target` and `data`, and `runsOn` says where
+   * it is confirmed. Every setting is itself held back like any owner change.
+   */
+  | { kind: 'guard'; action: 'run'; target: string; data: string; runsOn: GuardRunsOn; entryId?: string }
+  | { kind: 'guard'; action: 'set_guardian'; guardian: string | null }
+  | { kind: 'guard'; action: 'set_wait'; waitSecs: number }
+  | { kind: 'guard'; action: 'set_no_wait'; noWaitBps: number }
+  | { kind: 'guard'; action: 'unfreeze' | 'request_turn_off' | 'cancel_turn_off' | 'turn_off' }
 
 /** One recurring payment, from GET /api/wallet/{chain_id}/recurring. */
 export interface RecurringPayment {
@@ -696,10 +938,11 @@ export interface Transaction {
    * Who sent it: the assistant (from the web chat or Telegram), a connected AI app (quoted over
    * MCP, approved by the owner's passkey), one of the wallet's trading agents (signed with its own
    * key), the owner's passkey from Controls (stopping an agent), the owner in the browser, Mitfah
-   * paying one of the owner's recurring payments, or someone or something outside Mitfah, as a
-   * block explorer reported it.
+   * paying one of the owner's recurring payments, someone or something outside Mitfah, as a block
+   * explorer reported it, or the theft protection: a guard transaction the owner address didn't send
+   * (the guardian's, or a second key's cancel or freeze sent from another wallet).
    */
-  source: 'assistant' | 'app' | 'agent' | 'controls' | 'owner' | 'outside' | 'recurring'
+  source: 'assistant' | 'app' | 'agent' | 'controls' | 'owner' | 'outside' | 'recurring' | 'guard'
   /** For an agent's trade: which agent, and what the owner calls it (null when it has no name). */
   agent?: { address: string; name: string | null }
   /** What it does, written by the server from the transaction itself. */

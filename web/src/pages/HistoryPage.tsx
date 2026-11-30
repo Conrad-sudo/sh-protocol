@@ -41,6 +41,7 @@ const SOURCE: Record<Transaction['source'], string> = {
   owner: 'By you',
   outside: 'Outside Mitfah',
   recurring: 'Recurring payment',
+  guard: 'Theft protection',
 }
 
 /** Who sent it, as its row says: an agent's trade names the agent, as the owner calls it. */

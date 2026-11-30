@@ -156,12 +156,25 @@ recurring-test:
 agents-test:
 	.venv/bin/python3 app/tests/test_agents.py
 
+# Theft protection for the owner key: the approval footer, what a second key signs (each digest
+# worked out from the guard's type strings), its refusals in plain words, the record of what is
+# waiting, the alerts, and a recovery moving the account to the new owner. Offline.
+owner-guard-test:
+	.venv/bin/python3 app/tests/test_owner_guard.py
+
+# The same against a real guard: the protocol deployed on a throwaway plain Anvil (no fork, nothing
+# leaves the machine), and a protected wallet driven through the API -- queue, wait, approve with a
+# passkey or the guardian, the no-wait share, cancel and freeze sent from another wallet, unfreeze, turn off,
+# and a recovery that moves the account. Starts and stops its own Anvil; uses a scratch database.
+guard-anvil-test:
+	.venv/bin/python3 app/tests/test_guard_anvil.py
+
 # One read-only lookup of a real Basename through mainnet and its gateway. Not part of py-test.
 ens-live:
 	.venv/bin/python3 app/tests/test_ens_names.py --live
 
 # Everything that runs without a chain.
-py-test: identity-test auth-test contact-passes-test custom-tokens-test history-test movements-test explorers-test speed-test bundler-test telebot-test chat-limits-test redact-test migrations-test uniswap-v3-test positions-test position-tools-test ens-test passkeys-test chat-memory-test recurring-test agents-test mcp-test
+py-test: identity-test auth-test contact-passes-test custom-tokens-test history-test movements-test explorers-test speed-test bundler-test telebot-test chat-limits-test redact-test migrations-test uniswap-v3-test positions-test position-tools-test ens-test passkeys-test chat-memory-test recurring-test agents-test mcp-test owner-guard-test
 
 # The real journey against a running fork: SIWE sign-in -> deploy -> every owner action -> the
 # eth_call simulations, plus a faked sequencer outage where the chain has one (Arbitrum, Base). Sepolia

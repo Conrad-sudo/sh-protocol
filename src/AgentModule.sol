@@ -47,7 +47,8 @@ import {IUserOpHooks} from "./interfaces/IUserOpHooks.sol";
  *        - {addAgent} / {updateAgent}: ONLY the wallet's owner, calling this module DIRECTLY
  *          (msg.sender == account.owner(), owner != account). A passkey acts AS the wallet, so
  *          anything it routes through `execute` arrives with msg.sender == the wallet: it can neither
- *          add an agent nor raise one's limit or expiry.
+ *          add an agent nor raise one's limit or expiry. With the wallet's owner-key protection on,
+ *          both also wait in its OwnerGuard queue (or carry a second key's approval).
  *        - {removeAgent}: the owner, OR the wallet itself, so the user can stop an agent with a
  *          passkey from their device. Removing only ever takes authority away. An agent cannot reach
  *          it: a call to this module from inside an agent's trade is refused.
@@ -281,6 +282,7 @@ contract AgentModule is IERC7579Validator, IUserOpHooks, EIP712 {
      */
     function addAgent(address account, address agent, uint128 limitUsd, uint48 validUntil) external {
         _requireOwner(account);
+        _afterWait(account);
         if (!IERC7579ModuleConfig(account).isModuleInstalled(MODULE_TYPE_VALIDATOR, address(this), "")) {
             revert AgentModule_NotInstalled(account);
         }
@@ -316,6 +318,7 @@ contract AgentModule is IERC7579Validator, IUserOpHooks, EIP712 {
      */
     function updateAgent(address account, address agent, uint128 limitUsd, uint48 validUntil) external {
         _requireOwner(account);
+        _afterWait(account);
         Agent storage info = _requireAgent(account, agent);
         _checkTerms(limitUsd, validUntil);
         info.limitUsd = limitUsd;
@@ -529,6 +532,15 @@ contract AgentModule is IERC7579Validator, IUserOpHooks, EIP712 {
     function _requireOwner(address account) private view {
         address owner = Ownable(account).owner();
         if (msg.sender != owner || owner == account) revert AgentModule_NotOwner(account, msg.sender);
+    }
+
+    /// @dev With the wallet's owner-key protection on, the owner's call must have waited in the wallet's
+    ///      OwnerGuard queue (queued with this module as its target), or carry a second key's approval:
+    ///      an agent is spending power, so a stolen owner key must not hand one out at once. A no-op for a
+    ///      wallet without protection. The guard is the one the WALLET names, so this module can never
+    ///      ask a different guard than the wallet's own functions do. {removeAgent} never waits.
+    function _afterWait(address account) private {
+        SessionHandler(payable(account)).OWNER_GUARD().check(account, msg.data);
     }
 
     /// @dev Returns the agent's record, reverting unless it is one of the wallet's agents.

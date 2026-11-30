@@ -30,6 +30,9 @@ _ARTIFACTS = (
     "./out/PayeeGuard.sol/PayeeGuard.json",
     "./out/AppCheckBase.sol/AppCheckBase.json",
     "./out/V3PositionManagerCheck.sol/V3PositionManagerCheck.json",
+    # Owner-key protection (2026-11-29): the wallet and its modules ask the guard before an owner
+    # change runs, and its refusals bubble up through them unchanged.
+    "./out/OwnerGuard.sol/OwnerGuard.json",
 )
 
 # Error(string): what a plain `require(cond, "message")` reverts with -- Uniswap's router, for one.
@@ -150,6 +153,59 @@ def _explain_restricted_target(target: str) -> str:
     )
 
 
+# Owner-key protection's refusals, in plain words. The owner's own actions see most of them as a
+# structured answer instead (routes.owner._prepare_owner_tx turns "this has to wait" into a way to queue
+# it or approve it), so these are for everywhere else: a confirm, a guard action, the keeper.
+_GUARD_TEXT = {
+    "OwnerGuard_MustWait(bytes32)": (
+        "theft protection is on: this change has to wait. Queue it, or approve it now with a passkey or your guardian."
+    ),
+    "OwnerGuard_NotReady(bytes32,uint48)": "this change is queued, but its wait isn't over yet.",
+    "OwnerGuard_Expired(bytes32)": (
+        "this change was ready for 7 days and nobody ran it, so it expired. Queue it again."
+    ),
+    "OwnerGuard_Frozen(address)": (
+        "the wallet is frozen: every change needs a passkey's or your guardian's approval until it's unfrozen."
+    ),
+    "OwnerGuard_NeedsApproval(address)": (
+        "only your owner key together with a second key -- a passkey or your guardian -- can do this."
+    ),
+    "OwnerGuard_InvalidApproval(address)": (
+        "the wallet didn't accept that approval: it isn't from your guardian or one of the wallet's passkeys, "
+        "or that passkey's approval on the wallet has run out."
+    ),
+    "OwnerGuard_SignatureExpired(uint48)": "that approval ran out. Ask for a new one.",
+    "OwnerGuard_ApprovalUsed(bytes32)": "that approval was already used: each one works once.",
+    "OwnerGuard_AlreadyQueued(bytes32)": "that exact change is already queued.",
+    "OwnerGuard_NotOwner(address,address)": "only the wallet's owner address can do this.",
+    "OwnerGuard_NotGuardian(address,address)": "only the wallet's guardian can send this.",
+    "OwnerGuard_Off(address)": "theft protection is off on this wallet.",
+    "OwnerGuard_AlreadyOn(address)": "theft protection is already on.",
+    "OwnerGuard_InvalidWait(uint256)": "the wait must be between 1 hour and 30 days.",
+    "OwnerGuard_InvalidNoWait(uint256)": "the no-wait share can't be more than 100%.",
+    "OwnerGuard_InvalidGuardian(address)": "the guardian can't be the wallet itself or its owner address.",
+    "OwnerGuard_InvalidNewOwner(address)": "the new owner can't be empty, the wallet itself or its guardian.",
+    "OwnerGuard_InvalidTarget()": "a change has to name the contract it runs on.",
+    "OwnerGuard_UnknownEntry(bytes32)": "nothing is waiting under that id: it ran, was cancelled, or was never queued.",
+    "OwnerGuard_NotFrozen(address)": "the wallet isn't frozen.",
+    "OwnerGuard_NoTurnOffRequest(address)": "nobody has asked to turn theft protection off.",
+    "OwnerGuard_TurnOffAlreadyRequested(uint48)": (
+        "turning theft protection off is already requested, and that request keeps its time."
+    ),
+    "OwnerGuard_TurnOffNotReady(uint48)": (
+        "theft protection can't be turned off yet: 30 days must pass after asking."
+    ),
+    "OwnerGuard_TurnOffExpired(address)": (
+        "the request to turn theft protection off ran out (it works for 7 days once ready). Ask again."
+    ),
+    "SessionHandler_NoSecondKey()": (
+        "theft protection needs a second key: a guardian, or a passkey the wallet approves from the start."
+    ),
+    "SessionHandler_NotOwnerGuard()": "only the wallet's guard can hand the wallet to a new owner.",
+}
+GUARD_EXPLANATIONS = {"0x" + keccak(text=sig)[:4].hex(): text for sig, text in _GUARD_TEXT.items()}
+
+
 def _error_selectors() -> dict[str, str]:
     """
     Builds a 4-byte-selector -> error-signature map from the ABIs in _ARTIFACTS.
@@ -222,6 +278,9 @@ def name_revert(text: str) -> str | None:
     explained = explain_entry_point_failure(text)
     if explained:
         return explained
+    for selector, explanation in GUARD_EXPLANATIONS.items():
+        if selector in text:
+            return explanation
     for selector, signature in ERROR_SELECTORS.items():
         if selector in text:
             return signature
@@ -320,6 +379,8 @@ def describe_revert_data(data: bytes) -> str:
             "the wallet won't let a passkey or an agent give an allowance to that address: only to the "
             "exchanges the wallet trusts."
         )
+    if "0x" + data[:4].hex() in GUARD_EXPLANATIONS:
+        return GUARD_EXPLANATIONS["0x" + data[:4].hex()]
     if not data:
         return "no revert data"
     # Matched on the leading 4 bytes only: an error's arguments could contain another selector.

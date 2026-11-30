@@ -13,6 +13,7 @@ import {SpendingLimitModule} from "../src/SpendingLimitModule.sol";
 import {RecurringPaymentModule} from "../src/RecurringPaymentModule.sol";
 import {AgentModule} from "../src/AgentModule.sol";
 import {PayeeGuard} from "../src/PayeeGuard.sol";
+import {OwnerGuard} from "../src/OwnerGuard.sol";
 import {SwapRouter02Check} from "../src/appchecks/SwapRouter02Check.sol";
 import {V3PositionManagerCheck} from "../src/appchecks/V3PositionManagerCheck.sol";
 import {V2RouterCheck} from "../src/appchecks/V2RouterCheck.sol";
@@ -217,6 +218,11 @@ contract DeploySHProtocol is Script {
         // 5. Wire the registry back into the treasury. Write-once, so this fixes the pairing.
         treasury.setRegistry(address(registry));
 
+        // 5b. The owner-key guard: the opt-in wait and guardian a wallet can choose at deploy. No owner,
+        //     no constructor arguments, nothing to register: the factory below bakes it into the wallet
+        //     implementation, and the modules ask each wallet for it.
+        OwnerGuard ownerGuard = new OwnerGuard();
+
         // 6. The ERC-7579 spending-limit hook. It must come AFTER the registry: its constructor reads
         //    priceOracle() off the registry to fail loudly on a mis-wired deployment. That is exactly
         //    why the module is not a registry constructor argument — the two would be mutually
@@ -238,13 +244,14 @@ contract DeploySHProtocol is Script {
         AgentModule agentModule = new AgentModule();
         treasury.setAgentModule(address(agentModule));
 
-        // 7. Factory, owned by the treasury. It reads EntryPoint, both ERC-8004 registries, and the
-        //    module from the registry, so beyond owner + registry it takes only this chain's
-        //    starting gas ceilings for every wallet it deploys.
+        // 7. Factory, owned by the treasury. It reads the EntryPoint and the modules from the
+        //    registry, so beyond owner + registry it takes only this chain's starting gas ceilings and
+        //    the owner-key guard, both fixed into every wallet it deploys.
         factory = new SHFactory(
             address(treasury),
             address(registry),
-            SessionHandler.GasCeilings({maxOpGasCost: config.maxOpGasCost, sessionGasBudget: config.sessionGasBudget})
+            SessionHandler.GasCeilings({maxOpGasCost: config.maxOpGasCost, sessionGasBudget: config.sessionGasBudget}),
+            address(ownerGuard)
         );
 
         // 8. Record the factory on the registry for off-chain discoverability.

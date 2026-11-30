@@ -2446,6 +2446,75 @@ main p a {
   margin: 0 0 4px;
 }
 
+/* ── Theft protection (the owner key's guard) ───────────────────────────── */
+
+/* A change the guard held back, under its control: what it said, then the ways forward. */
+.mf-guard-hold {
+  margin-top: 12px;
+}
+
+.mf-guard-hold > .mf-tx-status:first-child {
+  margin-top: 0;
+}
+
+.mf-guard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* RSuite spaces neighbouring buttons with a margin; the gap already does. */
+.mf-guard-actions .rs-btn + .rs-btn {
+  margin-left: 0;
+}
+
+/* What is waiting: control rows in a list, a description of the user's own change on each. */
+.mf-guard-entries .mf-control-label h3 {
+  overflow-wrap: anywhere;
+}
+
+.mf-guard-events {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.mf-guard-events > li + li {
+  margin-top: 6px;
+}
+
+/* A second key's ways (a passkey, the guardian), each a section of its own. */
+.mf-second-key-way {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--rs-border-primary);
+  border-radius: 16px;
+}
+
+.mf-second-key-way h2,
+.mf-second-key-way h3 {
+  font-size: 16px;
+}
+
+/* The page a theft-protection alert links to. */
+.mf-guard-page {
+  box-sizing: border-box;
+  max-width: 640px;
+  margin-inline: auto;
+  padding: 32px 16px 64px;
+}
+
+.mf-guard-title {
+  margin: 0;
+  font-size: clamp(24px, 4vw, 32px);
+  line-height: 1.2;
+}
+
+.mf-protection-form {
+  margin-top: 16px;
+}
+
 /* A section that opens and closes: the whole heading is the button. */
 .mf-disclosure {
   display: flex;

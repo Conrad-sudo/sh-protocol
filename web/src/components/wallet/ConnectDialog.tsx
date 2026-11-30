@@ -15,7 +15,16 @@ function visibleConnectors(connectors: readonly Connector[]) {
   return connectors.filter(c => c.id !== 'injected' || (!announced && hasInjected))
 }
 
-export function ConnectDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function ConnectDialog({
+  open,
+  onClose,
+  intro = 'Choose the wallet that will own your Mitfah smart wallet.',
+}: {
+  open: boolean
+  onClose: () => void
+  /** What the connection is for. */
+  intro?: string
+}) {
   const connectors = visibleConnectors(useConnectors())
   const { mutateAsync: connectAsync, isPending, variables } = useConnect()
   const [error, setError] = useState<string | null>(null)
@@ -37,7 +46,7 @@ export function ConnectDialog({ open, onClose }: { open: boolean; onClose: () =>
         <Modal.Title>Connect a wallet</Modal.Title>
       </Modal.Header>
       <Modal.Body>
-        <Text muted>Choose the wallet that will own your Mitfah smart wallet.</Text>
+        <Text muted>{intro}</Text>
         {connectors.length === 0 ? (
           <Message type="info" showIcon className="mf-settings-note">
             No browser wallet found. Install one such as{' '}
