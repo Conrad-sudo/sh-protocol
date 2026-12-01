@@ -136,10 +136,10 @@ def set_telegram_chain(user_id: int, chain_id: int | None):
 
 def get_telegram_chats_on_chain(chain_id: int) -> list[tuple[int, int]]:
     """
-    Every linked Telegram chat whose account has a wallet on `chain_id`: who that chain's bot
-    checks on each day.
+    Every linked Telegram chat whose account has a wallet on `chain_id`: who the keeper's daily
+    check tells about that chain's wallets (keeper.daily_round).
 
-    @param chain_id  The chain the bot serves.
+    @param chain_id  A chain the keeper serves.
     @return          [(user_id, chat_id), ...], by user ID.
     """
     rows = (

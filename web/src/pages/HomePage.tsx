@@ -27,7 +27,7 @@ const STEPS = [
   },
   {
     title: 'Just ask',
-    body: 'Tell the assistant what to do, here or in Telegram: “Send Sam 20 USDC” or “What did I spend today?”',
+    body: 'Tell the assistant what to do: “Send Sam 20 USDC” or “What did I spend today?”',
   },
 ]
 
@@ -96,7 +96,7 @@ const FAQ = [
   },
   {
     q: 'Can I use it from Telegram?',
-    a: 'Yes. After you sign in, link Telegram in Settings and chat with the same assistant from your phone. It follows the same limits.',
+    a: 'For alerts. Link Telegram in Settings and Mitfah messages you there when something needs you: a change waiting on your wallet, a payment that couldn’t go through, a trade your agent made, your limit running low. You can check your balance and history there too. Payments and swaps happen in Mitfah, approved with your passkey.',
   },
 ]
 
@@ -216,8 +216,8 @@ export function HomePage() {
       <Networks signedIn={signedIn} />
 
       <section className="mf-landing-section mf-telegram-band" aria-labelledby="telegram-heading">
-        <h2 id="telegram-heading">Also in Telegram</h2>
-        <p>Link your account in Settings and ask the assistant from any chat. Same wallet, same limits, same history.</p>
+        <h2 id="telegram-heading">Alerts in Telegram</h2>
+        <p>Link your account in Settings and Mitfah tells you there when something needs you: a change waiting on your wallet, a key about to run out, a position out of range. Check your balance and history from the chat too.</p>
       </section>
 
       <section className="mf-landing-section mf-faq" aria-labelledby="faq-heading">

@@ -63,7 +63,7 @@ from parallel import start_read
 from signing import CONTROLS, EXPIRED, MCP
 
 # The History tab's source for an approved quote, by where it was asked for: an AI app's ('app'), a
-# change made in Controls ('controls'), or the assistant's, from the web chat or Telegram.
+# change made in Controls ('controls'), or the assistant's, from the web chat.
 _SOURCE_OF = {MCP: "app", CONTROLS: "controls"}
 
 # What the user hears when the passkey's approval on the wallet ran out between the approval page

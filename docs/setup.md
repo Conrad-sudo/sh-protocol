@@ -12,7 +12,7 @@ Before running any setup, make sure you have completed the one-time steps:
 
    `deploy_wallet.resolve_harness_user` reads it, and `smart_wallet_agent.main` uses the same resolution. If `APP_USER_ID` is unset it falls back to translating `TELEGRAM_CHAT_ID` through the `users` table — which is what keeps a pre-2026-09-10 setup working, since the migration created an account for your old chat id and recorded it as `users.telegram_chat_id`. A raw chat id is never used as a key any more, so an unlinked one is an error rather than a silent new account.
 
-   > **Telegram is optional.** Only the Telegram bot (`make bot`) needs a bot from [@BotFather](https://t.me/BotFather) — one bot for every network, with groups and inline mode turned off — and a real Telegram account. Its token goes in `MITFAH_API` and its username (no @) in `MITFAH_USERNAME`; each user picks the network inside the chat with `/chain`. The bot serves **only private chats that have been linked** to an account through the web app's deep link (`POST /api/integrations/telegram/link`); an unlinked chat is refused. Its `/web` command links the web app: set `WEB_APP_URL` (e.g. `https://mitfah.com`), or it uses the first of `CORS_ORIGINS`. Coming from the five per-network bots? See [Moving from five Telegram bots to one](#moving-from-five-telegram-bots-to-one). For the interactive CLI (`make agent`), skip all of it and just set `APP_USER_ID`.
+   > **Telegram is optional.** Alerts and the Telegram bot (`make bot`) need a bot from [@BotFather](https://t.me/BotFather) — one bot for every network, with groups and inline mode turned off — and a real Telegram account. Its token goes in `MITFAH_API` and its username (no @) in `MITFAH_USERNAME`. The bot doesn't chat: it answers read-only commands (`/balance`, `/limit`, `/history`, `/positions`, `/contacts`, `/protection`) for the network each user picks with `/chain`, and the keeper and the API send the alerts through it. It serves **only private chats that have been linked** to an account through the web app's deep link (`POST /api/integrations/telegram/link`); an unlinked chat is refused. A typed message gets a pointer to the web app: set `WEB_APP_URL` (e.g. `https://mitfah.com`), or it uses the first of `CORS_ORIGINS`. Coming from the five per-network bots? See [Moving from five Telegram bots to one](#moving-from-five-telegram-bots-to-one). For the interactive CLI (`make agent`), skip all of it and just set `APP_USER_ID`.
 
 4. **Web API secrets** — `make api` needs `JWT_SECRET` (any long random string; `python -c "import secrets;print(secrets.token_hex(32))"`). The bot's username (`MITFAH_USERNAME`) is needed only to mint the Telegram deep link and to show the bot in the web app, and `CORS_ORIGINS` (comma-separated, default `http://localhost:3000`) must list your front end since the refresh cookie requires credentialed CORS. Set `COOKIE_SECURE=0` for local http development. `SIWE_DOMAIN` (comma-separated, default `localhost:3000`) is the site a sign-in message must name — set it to `mitfah.com` in production; a message written for any other site is refused, which is what stops a phishing page from replaying a victim's signature to sign in as them. Signing in with the wallet (SIWE) is the only way in: there is no email, password or Google sign-in.
    >
@@ -28,7 +28,7 @@ Every network (Anvil, Ethereum mainnet fork, Sepolia fork, live Sepolia, BSC for
 
    > **Each fork has its own port, so several can run at once:** `sepolia-fork` 8545, `bsc-fork` 8546, `mainnet-fork` 8547, `arbitrum-fork` (`make arb-fork`) 8548, `base-fork` 8549. Plain `anvil` and `celo-fork` use 8545 too. The fork targets pass `--port` to Anvil themselves, and `fund`/`deploy` pick the port from `ARGS`, so the commands are the same as before — just always pass `ARGS`. The ports live in two places that must agree: the Makefile's `FORK_PORT_*` variables and the `*-fork` rows of `RPCS` in `app/seed_data.py` (re-run `make db` after changing them). Their chain IDs differ, so one API process with `APP_FORK_MODE=1` serves every running fork. In your browser wallet, point each network at its fork's port.
 
-   > **Starting a fork also funds the bundlers.** As soon as the fork answers, the target gives every bundler key (`API_BUNDLER_n`, `TELEGRAM_BUNDLER_n`) and the keeper's (`KEEPER_KEY`) 100 of the chain's native coin each (the same `anvil_setBalance` as `make fund`). If that port already has a node on it, the target refuses to start instead.
+   > **Starting a fork also funds the bundlers.** As soon as the fork answers, the target gives every bundler key (`API_BUNDLER_n`) and the keeper's (`KEEPER_KEY`) 100 of the chain's native coin each (the same `anvil_setBalance` as `make fund`). If that port already has a node on it, the target refuses to start instead.
 2. **Deploy the shared protocol** — `make deploy ARGS="<network>"`. Runs `script/DeploySHProtocol.s.sol`, which deploys the infrastructure shared by all users: `EntryPoint`, mocks (on Anvil), `SHOracle`, `SHTreasury`, `SHRegistry`, `SpendingLimitModule`, and `SHFactory` (with the module set via the factory constructor). Only needs to be re-run when this infra doesn't exist yet on the target chain (e.g. after restarting Anvil, which wipes all chain state).
 3. **Sync the database** — `make db`. Seeds reference data (token addresses, selectors, RPC URLs, Chainlink feed addresses) and, critically, reads the `SHFactory` address out of the Forge broadcast file written in step 2 (`broadcast/DeploySHProtocol.s.sol/<chain_id>/run-latest.json`) into the `factory` table. This step must run *after* step 2 — `deploy_wallet.py` resolves the factory address from the DB, not from the broadcast file directly. Safe to re-run any time; it's idempotent.
 
@@ -44,9 +44,9 @@ Every network (Anvil, Ethereum mainnet fork, Sepolia fork, live Sepolia, BSC for
 
    > **`ARGS` here must exactly match** the network you started in step 1 and deployed to in step 2 (`"anvil"`, `"mainnet-fork"`, `"sepolia-fork"`, `"sepolia"`, `"bsc-fork"`, or `"bsc"`) — `deploy_wallet.py`'s `deploy()` dispatcher passes it straight through to `network`. If it doesn't match, the script will look up the wrong factory address (or none at all) and fail. Omitting `ARGS` defaults to `"anvil"`, matching `make deploy`'s own no-`ARGS` default.
 
-5. **Start talking to it** — `make bot` (Telegram) or `make agent` (interactive CLI). In the CLI, a quote prints as a card; type `yes` to approve it with the harness's passkey. In Telegram, a quote's "Confirm with passkey" opens the web app's approval page, so the bot needs `WEB_APP_URL` and a passkey made in the web app.
+5. **Start talking to it** — `make agent` (interactive CLI), or the web app (`make api` + `npm run dev` in `web/`). In the CLI, a quote prints as a card; type `yes` to approve it with the harness's passkey. `make bot` starts the Telegram bot, which only answers read-only commands; `make keeper` sends the alerts.
 
-   > **The Telegram bot follows `APP_FORK_MODE`, like the API.** With `APP_FORK_MODE=1` every network it offers in `/chain` is that network's local fork. A network that isn't running (or answers as another chain) when the bot starts is left out until the next start, with a message saying why — so on forks, start the forks you want first. Plain Anvil is never offered.
+   > **The Telegram bot follows `APP_FORK_MODE`, like the API.** With `APP_FORK_MODE=1` every network its `/chain` offers is that network's local fork. A network that isn't running (or answers as another chain) when the bot starts is left out until the next start, with a message saying why — so on forks, start the forks you want first. Plain Anvil is never offered.
 
 > **Shortcut — `make setup-agent ARGS="<network>"`.** Runs steps 2, 3, 4 and 5 (deploy → fund → db → deploy-wallet → agent) in one command, stopping if any step fails, then drops straight into the interactive CLI agent at the end. `fund` here is a balance top-up via `anvil_setBalance` (see the Makefile's "Funding Wallets" section) — it automatically skips itself on live networks (`sepolia`/`bsc`), where there's no local Anvil node to fund, so this chain is safe to use for all six networks without special-casing. Step 1 (start the network) is *not* part of this chain — start the network first (skip this for live deployments). The same `ARGS` value is passed through to `deploy`, `fund`, and `deploy-wallet` internally, so it must be one of the network names listed in step 4 above.
 >
@@ -59,7 +59,7 @@ Every network (Anvil, Ethereum mainnet fork, Sepolia fork, live Sepolia, BSC for
 >
 > e.g. `make sepolia-fork` followed by `make setup-agent ARGS="sepolia-fork"`. For a live deployment (no local node to start), just run `make setup-agent ARGS="sepolia"` (or `"bsc"`) on its own.
 >
-> **Two siblings run the identical chain and differ only in what they leave you in:** `make setup-bot ARGS="<network>"` ends in the Telegram bot instead of the CLI agent, and `make setup-test ARGS="<network>"` stops after `deploy-wallet` with no front end, for running tests against a freshly deployed stack.
+> **Two siblings run the identical chain and differ only in what they leave you in:** `make setup-bot ARGS="<network>"` ends in the Telegram bot (read commands only) instead of the CLI agent, and `make setup-test ARGS="<network>"` stops after `deploy-wallet` with no front end, for running tests against a freshly deployed stack.
 
 > **Celo is not yet supported end-to-end.** The Python app layer has scaffolding for it (token list, chain ID, network routing), but `HelperConfig.s.sol` has no Celo chain ID branch, so step 2 (`make deploy ARGS="celo-fork"` or similar) cannot succeed on Celo until that's added on the Solidity side. Note also that `wrap_eth` is meaningless on Celo — CELO is natively an ERC-20 with no wrapping step. See [docs/app.md](app.md) for what's already wired up.
 
@@ -106,7 +106,7 @@ Must be re-run (along with steps 1, 2 and 3) whenever Anvil is restarted — cha
 >
 > Runs steps 2, 3 and 4 above plus a balance top-up (`fund`), finishing with the interactive CLI agent below. No `ARGS` needed for either command — both default to plain Anvil. See [The Setup Sequence](#the-setup-sequence) above.
 
-**Step 5 — No Telegram here.** The Telegram bot serves Ethereum, Sepolia, BNB Smart Chain, Arbitrum One and Base (live or forked), not plain Anvil, so it has nothing to offer a wallet on Anvil. Talk to the agent through the interactive CLI below instead.
+**Step 5 — No Telegram here.** The Telegram bot serves Ethereum, Sepolia, BNB Smart Chain, Arbitrum One and Base (live or forked), not plain Anvil, so it has nothing to show for a wallet on Anvil. Talk to the agent through the interactive CLI below.
 
 **Step 6 — Chat:**
 
@@ -157,8 +157,8 @@ make deploy-wallet ARGS="mainnet-fork"
 **Step 5 — Start:**
 
 ```bash
-make bot      # Telegram bot
 make agent    # Interactive CLI
+make bot      # Telegram bot: read-only commands (alerts come from `make keeper`)
 ```
 
 > Re-run steps 1, 2 and 3 after any Anvil restart — fork state is wiped on restart.
@@ -276,7 +276,7 @@ make agent
 
 ## Sepolia Deployment (Live)
 
-Requires `SEPOLIA_RPC_URL` (Alchemy endpoint), and every `API_BUNDLER_n` and `TELEGRAM_BUNDLER_n` key funded with Sepolia ETH — `API_BUNDLER_1` deploys, the API's keys bundle for the API, the Telegram ones for the bot.
+Requires `SEPOLIA_RPC_URL` (Alchemy endpoint), and every `API_BUNDLER_n` key funded with Sepolia ETH — `API_BUNDLER_1` deploys, and all of them bundle for the API — plus `KEEPER_KEY` for the keeper.
 
 There's no local node to start for a live deployment, so this flow skips step 1 above.
 
@@ -300,7 +300,7 @@ make db
 make deploy-wallet ARGS="sepolia"
 ```
 
-On Sepolia, as everywhere, the app is its own bundler: `bundler.py` submits UserOps inside `handleOps` from one of the `API_BUNDLER_n` keys (the API) or the `TELEGRAM_BUNDLER_n` keys (the bot), which the EntryPoint repays out of each wallet's prefund. Nothing tops those keys up on a live chain, so keep them funded. If `ETHERSCAN_API_KEY` is set, both `SHOracle` and `SessionHandler` are automatically verified on Etherscan after deployment.
+On Sepolia, as everywhere, the app is its own bundler: `bundler.py` submits UserOps inside `handleOps` from one of the `API_BUNDLER_n` keys, which the EntryPoint repays out of each wallet's prefund. Nothing tops those keys up on a live chain, so keep them funded. If `ETHERSCAN_API_KEY` is set, both `SHOracle` and `SessionHandler` are automatically verified on Etherscan after deployment.
 
 > Uniswap V3 is officially deployed on Sepolia, so the swap, quote and liquidity-position tools are available here too. The wallet is seeded with a $50k/24h USD cap over WETH/USDC/LINK and the harness's passkey, which can drive any external call within that cap.
 
@@ -356,7 +356,7 @@ make db
 make deploy-wallet ARGS="bsc"
 ```
 
-BSC is self-bundled like every other network: `bundler.py` signs `handleOps` with one of the `API_BUNDLER_n` or `TELEGRAM_BUNDLER_n` keys, depending on which process is running (see `bundler.pick_bundler`). On `bsc-fork` `make fund` tops them all up; on live BSC they must hold real BNB. Live BSC has not been exercised yet.
+BSC is self-bundled like every other network: `bundler.py` signs `handleOps` with one of the `API_BUNDLER_n` keys (see `bundler.pick_bundler`). On `bsc-fork` `make fund` tops them all up; on live BSC they must hold real BNB. Live BSC has not been exercised yet.
 
 **Step 4 — Start:**
 
@@ -380,8 +380,17 @@ make agent
 Until 2026-10-16 each network had a Telegram bot of its own. Now one bot serves every network, and each user picks the network inside the chat with `/chain`. To move an installation that ran the five bots:
 
 1. **Make one bot in [@BotFather](https://t.me/BotFather).** Turn groups off (`/setjoingroups` → Disable) and leave inline mode off (a new bot starts with it off). The bot answers only private chats either way; this stops it being added to a group at all.
-2. **Update `.env`.** Set `MITFAH_API` to the new bot's token and `MITFAH_USERNAME` to its username (no @). Delete the ten old variables: `MITFAH_ETH_API`, `MITFAH_SEPOLIA_API`, `MITFAH_BSC_API`, `MITFAH_ARB_API`, `MITFAH_BASE_API` and the five matching `…_USERNAME`s. Nothing reads them any more; if `MITFAH_API` is missing while some are still set, `make bot` names them. `TELEGRAM_MAX_CONCURRENT` (how many Telegram chat turns run at once, default 64) is optional.
+2. **Update `.env`.** Set `MITFAH_API` to the new bot's token and `MITFAH_USERNAME` to its username (no @). Delete the ten old variables: `MITFAH_ETH_API`, `MITFAH_SEPOLIA_API`, `MITFAH_BSC_API`, `MITFAH_ARB_API`, `MITFAH_BASE_API` and the five matching `…_USERNAME`s. Nothing reads them any more; if `MITFAH_API` is missing while some are still set, `make bot` names them.
 3. **Run `make db`** before restarting anything. It adds `users.telegram_chain_id`, where each account's `/chain` choice is kept (migration 6). The bot refuses to start without it, and the API writes it too: unlinking Telegram clears it.
 4. **Restart `make api` and `make bot`** (still exactly one copy of the bot). The API now gives the bot's username in `/api/me` (`telegram_bot`) instead of per network in `/api/chains`, and its link endpoint takes no chain. Deploy the matching web build with it: an older one looks for the bots in `/api/chains` and would offer no Telegram link.
-5. **Users press Start in the new bot.** Their link carries over: in a private chat a user's chat id is the same in every bot, so the chat id already stored for their account (`users.telegram_chat_id`) still matches and nobody links again. Until they press Start the bot may not write to them, so they get no daily checks. Each network's conversation is still there and resumes when the user picks that network with `/chain`.
+5. **Users press Start in the new bot.** Their link carries over: in a private chat a user's chat id is the same in every bot, so the chat id already stored for their account (`users.telegram_chat_id`) still matches and nobody links again. Until they press Start the bot may not write to them, so they get no alerts.
 6. **Retire the five old bots.** Nothing answers in them once `make bot` runs with the new token. Point their users to the new bot (a last message, or each old bot's description in BotFather) before deleting them.
+
+## Telegram becomes alerts and read-only commands (2026-11-30)
+
+The bot no longer chats, quotes or sends: payments and swaps happen in the web app, approved with a passkey, which works on a phone too. The bot answers read-only commands (`/balance`, `/limit`, `/history`, `/positions`, `/contacts`, `/protection`, `/chain`, `/help`), and a typed message gets a pointer to the web app. `/send`, `/swap`, `/cancel`, `/web` and `/feedback` are gone. To move an installation:
+
+1. **No `make db`.** Nothing in the database changes. The `app_feedback` table keeps the notes already sent, and `sign_requests.telegram_chat_id` / `telegram_message_id` stay, unused.
+2. **Tidy `.env`.** Delete `TELEGRAM_BUNDLER_1`, `_2`, … and `TELEGRAM_MAX_CONCURRENT`: nothing reads them. Whatever native coin those keys still hold on a live chain is yours to move out.
+3. **Run the keeper.** The daily wallet check (devices' approval running out, the limit nearly used, a Uniswap position out of range) moved from the bot to `make keeper`, at 12:00 UTC; the keeper already sent the theft-protection, recurring-payment and agent alerts. `make keeper ARGS="--once --daily-check"` sends it once, now, to try it. Alerts go out whether or not `make bot` is running; they need `MITFAH_API` set where the keeper and the API run.
+4. **Restart `make bot`, `make keeper` and `make api`.** On start the bot replaces its command menu in Telegram, so the old commands drop out of it. A tap on an old quote card's button is answered with "Payments are confirmed in the web app now".

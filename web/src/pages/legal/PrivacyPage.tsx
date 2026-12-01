@@ -7,7 +7,7 @@ export function PrivacyPage() {
       title="Privacy Policy"
       description="What Mitfah stores about you and why, what stays in your browser, who else sees your data, how long it is kept and your choices."
       path="/privacy"
-      updated="16 October 2026"
+      updated="30 November 2026"
     >
       <p>
         This policy explains what Mitfah stores about you, why, and who else sees it. Mitfah is an AI assistant that
@@ -40,12 +40,12 @@ export function PrivacyPage() {
           public on the blockchain anyway.
         </li>
         <li>
-          <strong>Telegram:</strong> if you link Telegram, the numeric ID of that chat, and the network you last chose
-          in it.
+          <strong>Telegram:</strong> if you link Telegram, the numeric ID of that chat, so we can send you alerts there,
+          and the network you last chose in it.
         </li>
         <li>
-          <strong>Feedback:</strong> what you send with the Telegram bot's /feedback command, with the network you were
-          on, so the team can read it.
+          <strong>Feedback:</strong> if you sent notes with the Telegram bot's former /feedback command, those notes and
+          the network you were on, so the team can read them. The bot no longer takes feedback.
         </li>
         <li>
           <strong>Sign-in sessions:</strong> a fingerprint (hash) of each session token, so we can sign you out and
@@ -78,7 +78,8 @@ export function PrivacyPage() {
           blockchain node providers.
         </li>
         <li>
-          <strong>Telegram</strong>, only if you link it. Messages you send the bot pass through Telegram.
+          <strong>Telegram</strong>, only if you link it. The alerts we send you, the commands you send the bot and its
+          answers (such as your balances, history and contacts) pass through Telegram.
         </li>
         <li>
           <strong>WalletConnect</strong>, only if you connect a wallet with it.

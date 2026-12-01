@@ -909,20 +909,12 @@ def test_self_bundling(c: TestClient, acct, headers: dict, wallet: str):
     def next_turn() -> SimpleNamespace:
         return SimpleNamespace(context=AgentContext(user_id=user_id, turn_id=next(turn)))
 
-    # Keys of its own for each process, so the API and the Telegram bot never hand out the same nonce.
     api_bundlers = [a.address for a in bundler.bundler_keys()]
-    bundler.use_bundler_key(bundler.TELEGRAM_BUNDLER_ENV)
-    try:
-        telegram_bundlers = [a.address for a in bundler.bundler_keys()]
-    finally:
-        bundler.use_bundler_key(bundler.API_BUNDLER_ENV)
-    check(f"the API and the Telegram bot bundle with keys of their own ({len(api_bundlers)} and "
-          f"{len(telegram_bundlers)})", not set(api_bundlers) & set(telegram_bundlers))
-    check("the API's keys are the default", [a.address for a in bundler.bundler_keys()] == api_bundlers)
+    check(f"the API bundles with {len(api_bundlers)} key(s)", len(api_bundlers) >= 1)
     api_bundler = bundler.resolve_bundler().address
     check("...and the first of them is the deployer", api_bundler == Web3.to_checksum_address(os.environ["SEPOLIA_ACCOUNT"]))
     check("every bundler key is a plain account holding gas on this fork",
-          all(w3.eth.get_code(a) == b"" and w3.eth.get_balance(a) > 0 for a in api_bundlers + telegram_bundlers))
+          all(w3.eth.get_code(a) == b"" and w3.eth.get_balance(a) > 0 for a in api_bundlers))
     check("a fork never broadcasts privately", bundler._send_w3_for(NETWORK) is None)
     check("live mainnet does", bundler._send_w3_for("mainnet") is not None)
     check("...and so does live BSC", bundler._send_w3_for("bsc") is not None)

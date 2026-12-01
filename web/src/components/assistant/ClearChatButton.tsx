@@ -11,8 +11,7 @@ import { chainName } from '../../wallet/chains'
 import { ConfirmModal } from '../owner/ConfirmModal'
 
 /**
- * Deletes the conversation on this network, after asking. The assistant forgets it everywhere,
- * Telegram included; the transaction history stays.
+ * Deletes the conversation on this network, after asking. The transaction history stays.
  */
 export function ClearChatButton({ chainId }: { chainId: number }) {
   const history = useChatHistory(chainId)
@@ -67,8 +66,7 @@ export function ClearChatButton({ chainId }: { chainId: number }) {
         onClose={() => setOpen(false)}
       >
         <Text>
-          Mitfah forgets this conversation on {chainName(chainId)}, Telegram included. Your wallet, contacts, limits and
-          history stay.
+          Mitfah forgets this conversation on {chainName(chainId)}. Your wallet, contacts, limits and history stay.
         </Text>
       </ConfirmModal>
     </>

@@ -191,8 +191,8 @@ def deploy_wallet(user_id: int, chain_name: str):
     zero, on mainnet-fork and bsc-fork — so `make fund` (anvil_setBalance) has to run first; the
     Makefile makes it a prerequisite of both `deploy` and `deploy-wallet`, so this holds for every
     target. On every network but plain Anvil the same address is also the API process's first
-    bundler key (see bundler.bundler_keys); `make fund` tops up every bundler key, the API's and
-    the Telegram bot's, at the same time.
+    bundler key (see bundler.bundler_keys); `make fund` tops up every bundler key and the keeper's
+    at the same time.
 
     @param user_id     The application user ID who will own the new wallet.
     @param chain_name  The network to deploy on (e.g. "anvil", "mainnet-fork", "sepolia-fork", "sepolia").

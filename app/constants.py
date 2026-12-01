@@ -17,7 +17,7 @@ CHAIN_ID_BASE = 8453
 WEI_PER_ETH = 10**18
 
 # How long before a passkey's approval on a wallet runs out the user starts hearing about it: the
-# dashboard flags it for renewal, the Telegram bot warns, a quote mentions it. A fixed lead time
+# dashboard flags it for renewal, the daily Telegram alert warns, a quote mentions it. A fixed lead time
 # rather than a fraction of the approval's life: what the user needs is time to sign a renewal in the
 # web app, and that doesn't scale with how long it was granted for.
 SESSION_RENEWAL_WARNING_SECS = 3 * 86_400

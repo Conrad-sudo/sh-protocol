@@ -555,15 +555,10 @@ export interface SignStart extends PasskeyPrompt {
     /** The network's name, e.g. "Base". */
     network: string
     chain_id: number
-    /** Where it was asked for: a Telegram card, an AI app over MCP, the web chat, or Controls. */
-    origin?: 'telegram' | 'mcp' | 'web' | 'controls'
+    /** Where it was asked for: an AI app over MCP, the web chat, Controls, or (before 2026-11-30) a Telegram card. */
+    origin?: 'mcp' | 'web' | 'controls' | 'telegram'
     cost: SignCost
   }
-  /**
-   * The Telegram bot's username (no @), for the confirm page's "Back to Telegram". Optional: when
-   * the server leaves it out, the page says to switch back instead.
-   */
-  telegram_bot?: string | null
 }
 
 /** POST /api/sign/finish: the transaction is on the wire; `transaction_id` is the History row to follow. */
@@ -935,7 +930,7 @@ export interface Transaction {
   id: number
   chain_id: number
   /**
-   * Who sent it: the assistant (from the web chat or Telegram), a connected AI app (quoted over
+   * Who sent it: the assistant (from the web chat), a connected AI app (quoted over
    * MCP, approved by the owner's passkey), one of the wallet's trading agents (signed with its own
    * key), the owner's passkey from Controls (stopping an agent), the owner in the browser, Mitfah
    * paying one of the owner's recurring payments, someone or something outside Mitfah, as a block

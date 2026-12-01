@@ -539,7 +539,6 @@ def test_stop():
     import quotes
     import routes.agents as agent_routes
     import smart_wallet_agent
-    import telegram_notify
     import tx_history
     from tools import sending
     from web3 import Web3
@@ -561,7 +560,6 @@ def test_stop():
 
     state = {"allowlist_on": False, "allowed": [], "agent": _state(agent, 1, 0, 0)}
     quoted: list = []
-    told: list = []
     recorded: list = []
 
     def quote(runtime, executions, action):
@@ -578,14 +576,13 @@ def test_stop():
     module = SimpleNamespace(address=module_address,
                              encode_abi=lambda abi_element_identifier, args: "0x" + keccak(text=f"{abi_element_identifier}{args}").hex())
     saved = (agent_routes._resolve_chain, agent_routes._load_wallet_for_chain, agent_routes._module_or_400,
-             agent_routes._quote_executions, agents.read_agent, telegram_notify.tell, smart_wallet_agent._record_button)
+             agent_routes._quote_executions, agents.read_agent, smart_wallet_agent._record_button)
     agent_routes._resolve_chain = lambda chain_id: (Web3, None)
     agent_routes._load_wallet_for_chain = lambda w3, uid, chain_id: _contract(
         wallet, sessionAllowlistEnabled=state["allowlist_on"], getAllowedTargets=state["allowed"])
     agent_routes._module_or_400 = lambda w3, w: module
     agent_routes._quote_executions = quote
     agents.read_agent = lambda m, w, a: state["agent"]
-    telegram_notify.tell = lambda request, text, landed=None: told.append((request["origin"], text))
     smart_wallet_agent._record_button = lambda *args, **kwargs: recorded.append(args)
     try:
         def stop(who=agent):
@@ -619,10 +616,9 @@ def test_stop():
         state.pop("refuse")
         check("...(it was asked for)", len(quoted) == before + 1)
 
-        # Cards already waiting on the network: a web chat card and a Telegram one.
+        # Cards already waiting on the network: a web chat card and an AI app's.
         db.open_sign_request("q-web-card", user, chain, signing.WEB, json.dumps({"action": "x"}), int(time.time()) + 300)
-        db.open_sign_request("q-tg-card", user, chain, signing.TELEGRAM, json.dumps({"action": "y"}), int(time.time()) + 300,
-                             telegram_chat_id=42)
+        db.open_sign_request("q-app-card", user, chain, signing.MCP, json.dumps({"action": "y"}), int(time.time()) + 300)
         quoted.clear()
         r = stop()
         body = r.json()
@@ -638,11 +634,9 @@ def test_stop():
         found = signing.find_by_quote(user, chain, body["quote"]["quote_id"])
         check("the page finds its request, from Controls, with no link", found["origin"] == signing.CONTROLS
               and found["token_hash"] is None)
-        check("one card per network: the web and Telegram cards, and the earlier stop, are voided",
+        check("one card per network: the web and app cards, and the earlier stop, are voided",
               body["replaced"] == 3 and [r["quote_id"] for r in db.get_open_sign_requests(user, chain)]
               == [body["quote"]["quote_id"]] and db.get_sign_request_by_quote(user, chain, first_stop)["status"] != OPEN)
-        check("...and the Telegram one is told why (tell leaves every other card alone)",
-              [t for t in told if t[0] == signing.TELEGRAM] == [(signing.TELEGRAM, agent_routes.STOP_REPLACED)], str(told))
         check("the web chat never shows it as its card",
               client.get(f"/api/chat/quote?chain_id={chain}", headers=headers).json()["quote"] is None)
 
@@ -652,7 +646,7 @@ def test_stop():
         check("...and nothing is written into the conversation", recorded == [], str(recorded))
     finally:
         (agent_routes._resolve_chain, agent_routes._load_wallet_for_chain, agent_routes._module_or_400,
-         agent_routes._quote_executions, agents.read_agent, telegram_notify.tell, smart_wallet_agent._record_button) = saved
+         agent_routes._quote_executions, agents.read_agent, smart_wallet_agent._record_button) = saved
 
 
 if __name__ == "__main__":

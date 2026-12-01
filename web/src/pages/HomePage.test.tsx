@@ -48,7 +48,7 @@ describe('HomePage', () => {
     expect(getStarted).toHaveLength(2)
     for (const link of getStarted) expect(link).toHaveAttribute('href', '/login')
     expect(within(screen.getByRole('banner')).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login')
-    for (const name of ['How it works', 'Built to keep your money safe', 'Also in Telegram', 'FAQs']) {
+    for (const name of ['How it works', 'Built to keep your money safe', 'Alerts in Telegram', 'FAQs']) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
     }
     expect(screen.getByText('What is Mitfah?')).toBeInTheDocument()

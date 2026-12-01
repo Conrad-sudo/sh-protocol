@@ -95,7 +95,7 @@ test('linking Telegram: link, wait, linked', async ({ page }, testInfo) => {
 
   server.linked = true
   await expect(card.getByText('Linked')).toBeVisible({ timeout: 10_000 })
-  await expect(page.getByText('Telegram linked. You can now chat with your assistant there.')).toBeVisible()
+  await expect(page.getByText('Telegram linked. Mitfah will send your alerts there.')).toBeVisible()
   await expect(open).toBeHidden()
   // Once linked, the one bot is a link away, and on a desktop a QR code away too; /chain there
   // switches networks.

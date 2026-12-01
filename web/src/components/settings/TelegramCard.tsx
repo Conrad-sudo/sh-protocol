@@ -134,7 +134,7 @@ export function TelegramCard({ me }: { me: Me }) {
     if (linked && link) {
       toaster.push(
         <Message type="success" showIcon closable>
-          Telegram linked. You can now chat with your assistant there.
+          Telegram linked. Mitfah will send your alerts there.
         </Message>,
         { placement: 'topCenter', duration: 3000 },
       )
@@ -177,8 +177,8 @@ export function TelegramCard({ me }: { me: Me }) {
         <div className="mf-settings-row-label">
           <Explained level="label" title="Telegram bot">
             {linked
-              ? 'Chat with your assistant in Telegram. It warns you there when your limit runs low.'
-              : 'Chat with your assistant from Telegram too.'}
+              ? 'Mitfah sends your alerts here, and you can check your wallet from the chat. Payments and swaps stay in this app.'
+              : 'Get alerts in Telegram: a change waiting on your wallet, a payment that failed, a trade your agent made, your limit running low.'}
           </Explained>
         </div>
         {action && <div className="mf-settings-row-action">{action}</div>}

@@ -16,7 +16,7 @@ const signStartKey = (chainId: number, quoteId: string) => ['sign-start', chainI
 const sendKey = (chainId: number) => ['chat', 'send', chainId] as const
 const answerKey = (chainId: number) => ['chat', 'answer', chainId] as const
 
-/** What the server records as the user's message for a tap, as Telegram's buttons are labelled. */
+/** What the server records as the user's message for a tap, as the card's buttons are labelled. */
 export const CONFIRM_LABEL = '✅ Confirm'
 export const CANCEL_LABEL = '✖️ Cancel'
 

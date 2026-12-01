@@ -2,11 +2,12 @@
 Approving a quote with a passkey: the sign request behind every card, from the moment the card is
 shown to the moment the approval is checked.
 
-  1. offer       A turn's quote is shown on a card -- in the web chat, or in Telegram -- and gets a
-                 sign request: the quote frozen in the database (db.sign_requests). Frozen because
-                 the Telegram bot and the API are separate processes: the bot raises the quote, and
-                 the approval page posts to the API, which must sign and send what the bot quoted.
-                 A Telegram card also gets a link token, stored only as its hash.
+  1. offer       A quote is shown on a card -- in the web chat, or behind an AI app's link -- and
+                 gets a sign request: the quote frozen in the database (db.sign_requests). Frozen
+                 because the process that raised the quote need not be the one that sends it: the
+                 CLI agent runs apart from the API, and every approval posts to the API, which must
+                 sign and send exactly what was quoted. An AI app's quote also gets a link token,
+                 stored only as its hash.
   2. start       The approval page opens (POST /api/sign/start): the final UserOperation is built
                  now -- fresh fees, a fresh nonce key carrying the op's deadline
                  (bundler.finalize_user_op) -- and its hash is the WebAuthn challenge. Each start replaces the last build, under a new sign_id.
@@ -68,15 +69,16 @@ from passkey import (
 from userop import OP_DEADLINE_GRACE_SECS, read_sessions
 
 # Where a quote was offered, and so where its outcome goes. MCP: an AI app's tool call
-# (mcp_tools.py), whose quote is approved through a link like Telegram's. AGENT: a trading agent's own
+# (mcp_tools.py), whose quote is approved through a link to the approval page (/c/<token>). AGENT: a trading agent's own
 # trade (agents.py), frozen here like a quote but signed by the agent's key: it gets no link, is no
 # card, and nothing in this module's passkey flow will open or approve one. CONTROLS: a change the
 # user asked for in Controls and approves there with a passkey -- stopping a trading agent
 # (routes/agents.py) -- on a card of its own, outside any conversation (offer_alone).
-WEB, TELEGRAM, MCP, AGENT, CONTROLS = "web", "telegram", "mcp", "agent", "controls"
+# Requests made while the Telegram bot still offered quotes carry "telegram"; none is made now.
+WEB, MCP, AGENT, CONTROLS = "web", "mcp", "agent", "controls"
 
 # The origins whose cards are approved through a /c/<token> link rather than a signed-in page.
-_LINKED = (TELEGRAM, MCP)
+_LINKED = (MCP,)
 
 # The answers the spec fixes, word for word.
 EXPIRED = "This confirmation has expired. Ask again."
@@ -113,7 +115,7 @@ def is_yes(text: str) -> bool:
 
 
 def token_hash(token: str) -> str:
-    """SHA-256 of a Telegram link token: all the database keeps of it."""
+    """SHA-256 of a link token: all the database keeps of it."""
     return hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -157,23 +159,20 @@ class Offer:
 
     pending: quotes.PendingTransaction
     request: dict        # its sign request (db.sign_requests row)
-    token: str | None    # a Telegram card's or an AI app's link token, new with this offer; None on the web
-    # The sign requests of the user's older cards on the chain that this one voided (offer), so a
-    # Telegram caller can take their buttons off.
+    token: str | None    # an AI app's link token, new with this offer; None on the web
+    # The sign requests of the user's older cards on the chain that this one voided (offer).
     superseded: tuple[dict, ...] = ()
 
 
-def open_request(pending: quotes.PendingTransaction, origin: str, telegram_chat_id: int | None = None) -> Offer | None:
+def open_request(pending: quotes.PendingTransaction, origin: str) -> Offer | None:
     """
-    The sign request for a quote being put on a card: made the first time, the same one after. A
-    Telegram card, or an AI app's quote, gets a fresh link token every time it is shown, so an older
-    link dies.
+    The sign request for a quote being put on a card: made the first time, the same one after. An
+    AI app's quote gets a fresh link token every time it is offered, so an older link dies.
 
     @return  The offer, or None if the quote's request is no longer open (dealt with elsewhere).
     """
     request = open_sign_request(
         pending.quote_id, pending.user_id, pending.chain_id, origin, freeze(pending), pending.expires_at,
-        telegram_chat_id=telegram_chat_id,
     )
     if not is_live(request):
         return None
@@ -185,8 +184,7 @@ def open_request(pending: quotes.PendingTransaction, origin: str, telegram_chat_
     return Offer(pending, request, token)
 
 
-def offer(user_id: int, chain_id: int, turn_id: int | None, origin: str,
-          telegram_chat_id: int | None = None) -> Offer | None:
+def offer(user_id: int, chain_id: int, turn_id: int | None, origin: str) -> Offer | None:
     """
     The card a turn ends with: the quote it offers (quotes.offer), with its sign request.
 
@@ -200,7 +198,7 @@ def offer(user_id: int, chain_id: int, turn_id: int | None, origin: str,
     @return  None when the turn offers no quote.
     """
     pending = quotes.offer(user_id, chain_id, turn_id)
-    offered = open_request(pending, origin, telegram_chat_id) if pending is not None else None
+    offered = open_request(pending, origin) if pending is not None else None
     return None if offered is None else _only_card(offered)
 
 
@@ -228,15 +226,6 @@ def _only_card(offered: Offer) -> Offer:
     return dataclasses.replace(offered, superseded=superseded)
 
 
-def show_again(request: dict) -> str | None:
-    """
-    A fresh link token for an open Telegram request whose card is being shown again (a typed
-    "yes"): the old link dies with it. None if the request is no longer open.
-    """
-    token = secrets.token_urlsafe(24)
-    return token if set_sign_request_token(request["id"], token_hash(token)) else None
-
-
 def waiting(user_id: int, chain_id: int, origin: str | None = None) -> dict | None:
     """The user's newest request on `chain_id` still waiting for an approval, or None."""
     open_requests = get_open_sign_requests(user_id, chain_id, origin)
@@ -248,7 +237,7 @@ def waiting(user_id: int, chain_id: int, origin: str | None = None) -> dict | No
 
 def find_by_token(token: str) -> dict:
     """
-    The open request a link's token names (a Telegram card's, or an AI app's quote's).
+    The open request a link's token names (an AI app's quote's).
 
     @raises Expired  If the token names none, or one that can no longer be approved.
     """
@@ -332,8 +321,8 @@ def summary(request: dict, frozen: dict) -> dict:
         "action": frozen["action"],
         "network": get_chain_display_name(chain_id),
         "chain_id": chain_id,
-        # Where it was asked for, so the page can say where to go back to: "telegram", "mcp" (an AI
-        # app) or "web".
+        # Where it was asked for, so the page can say where to go back to: "mcp" (an AI app) or
+        # "web".
         "origin": request["origin"],
         "cost": {
             "quote_id": request["quote_id"],

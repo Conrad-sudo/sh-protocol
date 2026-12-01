@@ -254,11 +254,11 @@ def test_managing():
         routes.passkeys._live_on = saved
 
 
-# ── A Telegram card's link ────────────────────────────────────────────────────
+# ── An AI app's link ──────────────────────────────────────────────────────────
 
 
-def test_telegram_link():
-    print("\n[5] a Telegram card's link: approved by its token alone, the outcome posted back to the chat")
+def test_linked_card():
+    print("\n[5] an AI app's quote link: approved by its token alone, and nothing posted to Telegram")
     c = make_client()
     body, headers, _ = sign_in(c)
     user = body["user_id"]
@@ -287,17 +287,9 @@ def test_telegram_link():
         return SimpleNamespace(user_id=user, chain_id=CHAIN, action=approved.frozen["action"], record=None,
                                text=f"Sending — {approved.frozen['action']}. Waiting for the network to confirm it.")
 
-    def wait_for_posts(n: int) -> list:
-        deadline = time.time() + 5
-        while len(posted) < n and time.time() < deadline:
-            time.sleep(0.02)
-        return posted
-
-    def card(action: str, message_id: int):
+    def card(action: str):
         pending = quotes.put(user, CHAIN, 1, action, [], PRICED, {"total_usd": 0.3})
-        offered = signing.open_request(pending, signing.TELEGRAM, telegram_chat_id=4242)
-        db.set_sign_request_message(offered.request["id"], 4242, message_id)
-        return offered
+        return signing.open_request(pending, signing.MCP)
 
     telegram_notify._post = lambda method, payload: posted.append((method, payload)) or True
     smart_wallet_agent.submit_signed = fake_submit
@@ -309,9 +301,9 @@ def test_telegram_link():
     signing.resolve_bundler = lambda: "bundler"
     signing.finalize_user_op = fake_finalize
     try:
-        offered = card("Transfer 5 USDC to sam", 99)
+        offered = card("Transfer 5 USDC to sam")
         stored = db.get_sign_request(offered.request["id"])
-        check("a Telegram card gets a link token, kept only as its hash",
+        check("an AI app's quote gets a link token, kept only as its hash",
               offered.token and stored["token_hash"] == signing.token_hash(offered.token)
               and offered.token not in str(stored))
 
@@ -329,7 +321,7 @@ def test_telegram_link():
         credential = phone.assertion(base64url_to_bytes(started["challenge"]))
         r = c.post("/api/sign/finish", json={"sign_id": started["sign_id"], "credential": credential})
         check("a finish with neither the token nor a login -> 401", r.status_code == 401)
-        other = card("Another card", 98)
+        other = card("Another card")
         r = c.post("/api/sign/finish", json={"sign_id": started["sign_id"], "credential": credential, "token": other.token})
         check("one with another card's token -> 409", r.status_code == 409, f"{r.status_code} {r.text[:160]}")
         r = c.post("/api/sign/finish", json={"sign_id": started["sign_id"], "credential": credential}, headers=other_headers)
@@ -340,30 +332,20 @@ def test_telegram_link():
         check("the card's own token and the passkey's approval send it",
               r.status_code == 200 and r.json()["status"] == "sent"
               and sends == [(user, "Transfer 5 USDC to sam", phone.key_id)], f"{r.status_code} {r.text[:200]} {sends}")
-        notes = wait_for_posts(3)
-        check("the chat hears it: the card's buttons off, then the outcome, then how it landed",
-              [m for m, _ in notes[:3]] == ["editMessageReplyMarkup", "sendMessage", "sendMessage"]
-              and notes[0][1] == {"chat_id": 4242, "message_id": 99}
-              and "Sending — Transfer 5 USDC to sam." in notes[1][1]["text"]
-              and "Sent — Transfer 5 USDC to sam." in notes[2][1]["text"]
-              and notes[1][1]["text"].startswith("<b>"), str(notes))
         check("the link is dead now", c.post("/api/sign/start", json={"token": offered.token}).status_code == 404)
 
-        posted.clear()
         r = c.post("/api/sign/cancel", json={"token": other.token})
         check("the page's Cancel drops the card", r.status_code == 200
               and r.json() == {"outcome": smart_wallet_agent.CANCELLED_REPLY}, f"{r.status_code} {r.text[:160]}")
-        notes = wait_for_posts(2)
-        check("and the chat hears that too, the card's buttons off",
-              [m for m, _ in notes[:2]] == ["editMessageReplyMarkup", "sendMessage"]
-              and notes[0][1]["message_id"] == 98 and "Cancelled" in notes[1][1]["text"], str(notes))
         check("its link is dead", c.post("/api/sign/start", json={"token": other.token}).status_code == 404)
+        time.sleep(0.2)
+        check("nothing was posted to Telegram: the bot no longer offers cards", posted == [], str(posted))
 
-        third = card("Shown again", 97)
-        fresh = signing.show_again(third.request)
-        check("a card shown again gets a new token, and the old link dies",
+        third = card("Offered again")
+        again = signing.open_request(third.pending, signing.MCP)
+        check("a quote offered again gets a new token, and the old link dies",
               c.post("/api/sign/start", json={"token": third.token}).status_code == 404
-              and c.post("/api/sign/start", json={"token": fresh}).status_code == 200)
+              and c.post("/api/sign/start", json={"token": again.token}).status_code == 200)
         signing.cancel(db.get_sign_request(third.request["id"]))
     finally:
         telegram_notify._post = saved["notify"]
@@ -383,7 +365,7 @@ def test_new_card_voids_older():
     try:
         first = quotes.put(user, CHAIN, 1, "Send 1 ETH to sam", [], PRICED, {"total_usd": 0.3},
                            request="Send 1 ETH to sam.")
-        old = signing.offer(user, CHAIN, 1, signing.TELEGRAM, telegram_chat_id=4343)
+        old = signing.offer(user, CHAIN, 1, signing.MCP)
         elsewhere = quotes.put(user, other_chain, 1, "Send 1 ETH to sam", [], PRICED, {"total_usd": 0.3})
         signing.offer(user, other_chain, 1, signing.WEB)
         unoffered = quotes.put(user, CHAIN, 2, "Wrap 1 ETH", [], PRICED, {"total_usd": 0.3})
@@ -397,7 +379,7 @@ def test_new_card_voids_older():
                             request="Send 1 ETH to sam.")
         new = signing.offer(user, CHAIN, 3, signing.WEB)
         check("the new card is offered", new is not None and new.pending.quote_id == second.quote_id)
-        check("the older card's sign request is cancelled, and handed back for its buttons",
+        check("the older card's sign request is cancelled, and handed back",
               [r["quote_id"] for r in new.superseded] == [first.quote_id]
               and db.get_sign_request(old.request["id"])["status"] == "cancelled", str(new.superseded))
         check("its link is dead", c.post("/api/sign/start", json={"token": old.token}).status_code == 404)
@@ -436,7 +418,7 @@ if __name__ == "__main__":
         test_op_deadline_nonce()
         test_registration()
         test_managing()
-        test_telegram_link()
+        test_linked_card()
         test_new_card_voids_older()
         test_is_yes()
     finally:

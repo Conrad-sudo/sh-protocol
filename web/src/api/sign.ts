@@ -2,7 +2,7 @@ import { apiFetch } from './client'
 import type { PasskeyAssertionJSON, SignFinish, SignStart } from './types'
 
 /**
- * Which confirmation: a quote card's, by the signed-in account; or a Telegram link's, by its token
+ * Which confirmation: a quote card's, by the signed-in account; or an AI app's link's, by its token
  * alone (the confirm page has no sign-in, so the token is what proves whose it is).
  */
 export type SignRequest = { chain_id: number; quote_id: string } | { token: string }

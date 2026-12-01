@@ -20,7 +20,6 @@ the tables, so `from db import get_wallet_address` works wherever it did before 
   recurring     recurring payments: the schedules on each wallet's RecurringPaymentModule
   agents        trading agents: each wallet's agents' names, and what they were last seen spending
   guard         owner-key protection: guard events, changes queued on a wallet, the keeper's place
-  feedback      what users tell the team about the app (the bot's /feedback)
 """
 import json
 import os
@@ -36,7 +35,7 @@ load_dotenv()
 _APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.getenv("APP_DB_PATH") or os.path.join(_APP_DIR, "wallet.db")
 # The agent's conversations (chat_memory.ChatMemory): a file of their own beside it, wallet-chat.db,
-# so their writes never wait for wallet.db's write lock. The API and the Telegram bot share both.
+# so their writes never wait for wallet.db's write lock. The API and the CLI agent share both.
 CHAT_DB_PATH = os.path.splitext(DB_PATH)[0] + "-chat.db"
 
 _local = threading.local()
@@ -48,8 +47,8 @@ def get_db() -> sqlite3.Connection:
 
     WAL and busy_timeout are set per connection (WAL is a persistent property of the FILE, but
     setting it is harmless and idempotent; busy_timeout is per connection and must be set every
-    time). Both matter because FastAPI serves requests from a threadpool while the Telegram bot,
-    another process, writes the same file: the default journal mode lets one writer block every
+    time). Both matter because FastAPI serves requests from a threadpool while the Telegram bot and
+    the keeper, other processes, write the same file: the default journal mode lets one writer block every
     reader, and the default busy_timeout of 0 turns any overlap straight into
     "database is locked" instead of a short wait.
     """
@@ -107,10 +106,6 @@ from db.contacts import (  # noqa: E402 -- after get_db, which these modules imp
     get_contact_passes,
     is_contact_signed,
     save_contact,
-)
-from db.feedback import (  # noqa: E402 -- after get_db, which these modules import
-    add_feedback,
-    count_feedback_since,
 )
 from db.recurring import (  # noqa: E402 -- after get_db, which these modules import
     get_due_schedules,
@@ -244,7 +239,6 @@ from db.sign_requests import (  # noqa: E402 -- after get_db, which these module
     get_sign_request_by_token,
     open_sign_request,
     save_sign_build,
-    set_sign_request_message,
     set_sign_request_token,
 )
 from db.guard import (  # noqa: E402 -- after get_db, which these modules import

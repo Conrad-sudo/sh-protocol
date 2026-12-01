@@ -32,7 +32,7 @@ SYSTEM_PROMPT = """You are a smart wallet agent that manages ERC20 tokens on beh
 
 ## Be brief
 
-Your replies are read on a phone, often in Telegram. Answer in a sentence or two: the answer first,
+Your replies are often read on a phone. Answer in a sentence or two: the answer first,
 then only what the user needs to act on it. No greeting, no recap of what you checked or which
 tools you called, no headings, and no closing offer of more help. Give each figure once. A list
 (balances, contacts, options) is one short line per item, and so is a quote: one fact per line,
@@ -160,8 +160,7 @@ position's fees) and every ERC-8004 write all stop at a QUOTE: they build the ex
 price it against the chain, and hand back `action` (what it does), what it costs in USD, and a
 `quote_id`. Nothing has been signed and nothing has been sent.
 
-When a turn raises exactly one quote, a **Confirm card** appears under your reply (in the web chat,
-or as a "Confirm with passkey" button in Telegram). The user sends the transaction by tapping
+When a turn raises exactly one quote, a **Confirm card** appears under your reply. The user sends the transaction by tapping
 Confirm and approving it with their passkey — Face ID, a fingerprint or a PIN. The sequence is
 always:
 
@@ -553,7 +552,7 @@ def thread_id(user_id: int, chain_id: int) -> str:
     The LangGraph conversation key: one thread per user PER CHAIN.
 
     The chain belongs in the key because a user runs a separate wallet on each chain, and switches
-    between them in one place: the web app's network switch, or /chain in the one Telegram bot.
+    between them in one place: the web app's network switch.
     Keying on the user alone would funnel every chain's conversation into one history -- the agent
     would carry Arbitrum context into a Sepolia request.
 
@@ -664,7 +663,7 @@ def clear_history(user_id: int, chain_ids: list[int]):
 
     All or nothing, and refused while a turn is running on any of them: a turn that finishes after
     its conversation was deleted writes the whole of it back -- each checkpoint carries the full
-    history -- so the delete would quietly not happen. A turn running in the Telegram bot, a
+    history -- so the delete would quietly not happen. A turn running in the CLI agent, a
     separate process, is not visible here; that rare overlap can still undo a delete.
 
     The transaction history is not touched: it is a record of what happened on chain, not chat.
@@ -883,8 +882,8 @@ def confirm_signed(approved: "signing.Approved") -> Confirmed:
     transaction that went out is marked, so that turn starts the conversation afresh
     (_start_fresh_if_due). Not for an AI app's quote (signing.MCP) or a change made in Controls
     (signing.CONTROLS): the conversation never saw them. The sign request is closed with the outcome, and the quote dropped from
-    this process's store if it is here (a Telegram quote lives in the bot's; the bot learns from
-    the request, see quotes._forget_closed).
+    this process's store if it is here (a quote the CLI agent raised lives in its own process,
+    which learns from the request: quotes._forget_closed).
 
     @param approved  The claimed request, its frozen quote, the op the passkey signed and its
                      signature. The account and the network are the request's own -- never the
@@ -941,13 +940,12 @@ def _failure_text(error: Exception, user_id: int, chain_id: int) -> str:
 
 def cancel_quote(user_id: int, chain_id: int, quote_id: str) -> dict | None:
     """
-    Discards a quote the user turned down with a card's Cancel, in Telegram or the web, and records
+    Discards a quote the user turned down with a card's Cancel in the web chat, and records
     that in the conversation as confirm_signed records an approval. Its sign request is cancelled
     too, so its approval page can no longer send it.
 
-    @return  Its sign request when it had one (for the caller to take a Telegram card's buttons
-             off), {} when there was only the quote, None when there was nothing to discard: no
-             quote of this account's on `chain_id` still waiting.
+    @return  Its sign request when it had one, {} when there was only the quote, None when there
+             was nothing to discard: no quote of this account's on `chain_id` still waiting.
     """
     with _turn_running(thread_id(user_id, chain_id)):
         dropped = quotes.drop(user_id, quote_id, chain_id=chain_id)
@@ -979,30 +977,13 @@ def cancel_signed(request: dict) -> bool:
 
 def _in_conversation(request: dict) -> bool:
     """
-    Whether a request's quote came from the conversation (the web chat or Telegram), whose record
+    Whether a request's quote came from the conversation (the web chat, or Telegram before
+    2026-11-30), whose record
     its tap belongs in. An AI app's quote (signing.MCP) and a change made in Controls
     (signing.CONTROLS) never passed through it: writing their tap there would tell the assistant about
     a quote it never made, and mark a send it never asked for.
     """
     return request["origin"] not in (signing.MCP, signing.CONTROLS)
-
-
-def cancel_quotes(user_id: int, chain_id: int, command: str = "/cancel") -> list[dict]:
-    """
-    Discards every quote the user has waiting on `chain_id` (the bot's /cancel), with their sign
-    requests, recording it in the conversation as cancel_quote does when there was one.
-
-    @param command  What the user sent, recorded as their message.
-    @return         One entry per quote discarded: its sign request if it had one (for its card's
-                    buttons), else {}.
-    """
-    with _turn_running(thread_id(user_id, chain_id)):
-        dropped = set(quotes.drop_all(user_id, chain_id))
-        cancelled = [r for r in get_open_sign_requests(user_id, chain_id) if cancel_sign_request(r["id"])]
-        gone = cancelled + [{} for quote_id in dropped - {r["quote_id"] for r in cancelled}]
-        if gone:
-            _record_button(user_id, chain_id, command, CANCELLED_REPLY, sent=False)
-        return gone
 
 
 def answer_yes(user_id: int, chain_id: int, typed: str) -> str:
@@ -1020,7 +1001,7 @@ def answer_yes(user_id: int, chain_id: int, typed: str) -> str:
 
 def _record_button(user_id: int, chain_id: int, pressed: str, outcome: str, sent: bool, button: bool = True) -> None:
     """
-    Appends a button tap (or /cancel, or a typed "yes" answered without the model) and its outcome
+    Appends a button tap (or a typed "yes" answered without the model) and its outcome
     to the conversation, as a message and the assistant's reply. As the model node, so the graph
     reads it as a finished turn with nothing left to run. Never raises: the transaction is already
     out (or not), and failing to note it must not hide that from the user.
@@ -1064,8 +1045,6 @@ def get_history(user_id: int, chain_id: int, limit: int) -> list[dict]:
     ciphertext -- so only human text and the text of assistant messages leave this function. An
     assistant message that only called a tool has no text and is skipped; one that announced a
     transaction before calling a tool keeps its announcement.
-
-    The thread is shared with Telegram, so this includes messages sent there.
 
     Sync, like chat() and the checkpointer it reads: the route runs it on FastAPI's threadpool (a
     plain `def` handler), so the read never holds up the event loop.

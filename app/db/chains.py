@@ -94,7 +94,7 @@ def save_user_network(user_id: int, chain_name: str):
 # the BNB Smart Chain page, the agent read the Arbitrum wallet and said the network's coin was ETH,
 # and a payment asked for there would have been quoted and sent on Arbitrum.
 #
-# A ContextVar rather than a user_network write: writing would repoint the Telegram bot too, and two
+# A ContextVar rather than a user_network write: writing would repoint the CLI harness too, and two
 # tabs chatting on different chains would flip each other's network mid-turn. The value is set by
 # the server around one turn and never by the model. LangGraph runs tools in threads that copy the
 # caller's context, so every tool of the turn sees it (test_auth checks this through a real graph).
@@ -123,8 +123,8 @@ def acting_network(user_id: int, chain_name: str, chain_id: int):
 def get_user_network(user_id: int):
     """
     The network the user's requests act on: the one the current agent turn was started for (see
-    acting_network), else the one saved at their last deploy -- which is what the Telegram bot and
-    the CLI harness, neither of which names a network per message, keep using.
+    acting_network), else the one saved at their last deploy -- which is what the CLI harness,
+    which names no network per message, keeps using.
     """
     acting = _acting_network.get()
     if acting is not None and acting[0] == user_id:

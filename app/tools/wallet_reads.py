@@ -203,8 +203,8 @@ def _token_limits(user_id: int, session_handler, capped: list[str]) -> list[dict
 # than add a convenience. The contact list is the allowlist of destinations for value --
 # _resolve_contact accepts a saved name and refuses a raw address -- so the only thing standing
 # between whoever holds the chat surface and an arbitrary payee is the inability to write that list.
-# A stolen, unlocked phone is the concrete case: the thief owns the Telegram session, and with a save
-# tool would simply add their own address and drain up to the daily cap. Both writes therefore
+# A stolen, unlocked phone is the concrete case: the thief owns the chat, and with a save tool would
+# simply add their own address and drain up to the daily cap. Both writes therefore
 # require the authenticated web session: POST and DELETE /api/contacts.
 #
 # Deleting is included even though it is NOT a theft vector on its own -- it only ever shrinks the

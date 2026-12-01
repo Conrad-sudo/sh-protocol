@@ -52,14 +52,14 @@ class QuoteAnswer(BaseModel):
 # pool is sized above this and CONFIRM_MAX_CONCURRENT together (api.API_THREADS), so a burst of
 # chats can't leave the dashboard and the sign-in routes waiting for a thread. DeepSeek sets no rate
 # limit, so the ceiling is this one process, whose CPU a turn reading the chain uses 50-200 ms of,
-# and the chain RPC's request limit (see chat_limits.TELEGRAM_MAX_CONCURRENT for the measurements).
-# 180 since 2026-10-20 (user's call, after 120 chats at once saw 56 refused at 64): past the CPU's
+# and the chain RPC's request limit. Measured 2026-10-19 (make load-test, and turns on a mainnet
+# fork): a turn that reads the chain costs 50-200 ms of CPU (a swap quote 200), so one core is full
+# at about 35-60 such turns at once. 180 since 2026-10-20 (user's call, after 120 chats at once saw 56 refused at 64): past the CPU's
 # 35-60 turns, turns slow down rather than being refused.
 CHAT_MAX_CONCURRENT = int(os.getenv("CHAT_MAX_CONCURRENT", "180"))
 
 
-# CHAT_RATE_LIMIT, the per-account limit below, lives in chat_limits: the Telegram bot rations by
-# the same one.
+# CHAT_RATE_LIMIT, the per-account limit below, lives in chat_limits, beside the MCP tools' own.
 
 
 _chat_slots = threading.BoundedSemaphore(CHAT_MAX_CONCURRENT)
@@ -183,8 +183,8 @@ def chat_quote(chain_id: int, user_id: int = Depends(get_current_user)):
     """
     The quote waiting on a card on one chain: the newest one a turn offered (quotes.offered), so
     the card is back after a reload. Its Confirm approves it with a passkey (POST /api/sign/start,
-    then /finish, naming {chain_id, quote_id}). Only quotes raised by this process -- a quote from
-    the Telegram bot is approved from its own link.
+    then /finish, naming {chain_id, quote_id}). Only quotes raised by this process, in the web
+    chat: an AI app's quote is approved from its own link.
 
     @param chain_id  The chain the page is on.
     @return          {"quote": {"quote_id", "chain_id", "action", "fees", "expires_at"} | None}.
@@ -226,8 +226,8 @@ def chat_history(
 
     Only what was said is returned -- the user's messages and the assistant's text. Tool traffic
     stays inside: those messages carry raw calldata (and, in conversations from before 2026-10-02,
-    an old session key's ciphertext). See smart_wallet_agent.get_history.
-    The thread is shared with Telegram, so messages sent there appear too.
+    an old session key's ciphertext). See smart_wallet_agent.get_history. A conversation from
+    before 2026-11-30 can hold messages sent in Telegram, when the bot still chatted.
 
     A plain `def` for the same reason as post_chat: the checkpointer's read is sync, and must not
     hold up the event loop.
@@ -246,8 +246,7 @@ def delete_chat_history(chain_id: int | None = None, user_id: int = Depends(get_
     """
     Deletes the conversation on one chain, or on every chain when `chain_id` is left out.
 
-    The conversation is shared with Telegram, so this also clears what the assistant remembers
-    there. Quotes raised in it are discarded with it. The transaction history is kept: it records
+    Quotes raised in it are discarded with it. The transaction history is kept: it records
     what happened on chain, which deleting a chat can't undo.
 
     A plain `def`: deleting a checkpoint thread is a sync write, which must not hold up the event

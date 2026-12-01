@@ -13,7 +13,7 @@ export const SYNC_POLL_MS = 5_000
  * The account's transactions, newest first, a page at a time: every network's, or one network's,
  * and only those matching `filters`.
  *
- * Read afresh whenever the History tab opens, since a payment made in the chat or Telegram lands
+ * Read afresh whenever the History tab opens, since a payment made in the chat or by an AI app lands
  * here without this page knowing. Each read also settles anything still pending on the server, so
  * while a transaction is pending the list is read again every little while. The first read also
  * starts a search for activity outside Mitfah; while that runs, the list is read again sooner.

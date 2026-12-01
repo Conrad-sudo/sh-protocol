@@ -10,7 +10,7 @@ import { browserNav } from './browser'
 import { ConfirmPage } from './ConfirmPage'
 import { tokenFromPath } from './token'
 
-/** A Telegram card's link token, as the server mints them (token_urlsafe(24)). */
+/** An AI app's quote link token, as the server mints them (token_urlsafe(24)). */
 const TOKEN = 'Lk3v_Qp9-Zt2Xw8Yb4Rn6Sm1Hc5Jd7Fa'
 const EXPIRED = 'This confirmation has expired. Ask again.'
 const SENT = 'Sending — Transfer 5 USDC to sam. Waiting for the network to confirm it.'
@@ -38,7 +38,7 @@ function putAway() {
 }
 
 /** POST /api/sign/start for the link's quote; each start gets a new sign_id, as the server's do. */
-function signStart(n: number, origin?: 'telegram' | 'mcp'): SignStart {
+function signStart(n: number, origin?: 'mcp'): SignStart {
   return {
     sign_id: `sign-${n}`,
     challenge: b64url('the user operation hash, 32 b!!!'),
@@ -48,7 +48,6 @@ function signStart(n: number, origin?: 'telegram' | 'mcp'): SignStart {
     timeout_ms: 60_000,
     expires_at: Math.floor(Date.now() / 1000) + 300,
     summary: { action: 'Transfer 5 USDC to sam', network: 'Sepolia', chain_id: SEPOLIA, origin, cost: { fees: '$0.35' } },
-    telegram_bot: 'MitfahBot',
   }
 }
 
@@ -59,8 +58,8 @@ interface ServerOptions {
   start?: Answer
   /** What POST /api/sign/finish refuses with, instead of sending. */
   finish?: Answer
-  /** Where the quote was asked for, as the start reports it. Left out: as an older server, Telegram's. */
-  origin?: 'telegram' | 'mcp'
+  /** Where the quote was asked for, as the start reports it. Left out: as an older server. */
+  origin?: 'mcp'
 }
 
 /** The API as the page meets it: no sign-in, only the link's token. */
@@ -120,7 +119,8 @@ describe('ConfirmPage', () => {
 
     expect(await screen.findByRole('heading', { name: /Sent/ })).toBeInTheDocument()
     expect(screen.getByText(SENT)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Back to Telegram' })).toHaveAttribute('href', 'https://t.me/MitfahBot')
+    expect(screen.getByText('You can close this page and go back to the app you came from.')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Telegram/ })).toBeNull()
     // No tap was needed: the prompt opened as the page loaded.
     expect(browser.get).toHaveBeenCalledTimes(1)
     expect(new TextDecoder().decode(browser.get.mock.calls[0][0]!.publicKey!.challenge as ArrayBuffer)).toBe(
@@ -174,7 +174,6 @@ describe('ConfirmPage', () => {
     stubServer({ start: { status: 404, detail: EXPIRED } })
     render(<ConfirmPage token={TOKEN} />)
     expect(await screen.findByRole('heading', { name: 'This confirmation has expired.' })).toBeInTheDocument()
-    // Nothing says where the link came from (Telegram, or an AI app), so the page names neither.
     expect(screen.getByText('Ask again in the app you came from.')).toBeInTheDocument()
     cleanup()
 
@@ -213,7 +212,7 @@ describe('ConfirmPage', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/^Nothing was sent: it would fail on the network\./)
     expect(screen.queryByRole('button', { name: /Confirm|Try again/ })).toBeNull()
-    expect(screen.getByRole('link', { name: 'Back to Telegram' })).toBeInTheDocument()
+    expect(screen.getByText('You can close this page and go back to the app you came from.')).toBeInTheDocument()
   })
 
   it('never offers to send again when no answer arrived: it may have gone out', async () => {
@@ -223,7 +222,7 @@ describe('ConfirmPage', () => {
     render(<ConfirmPage token={TOKEN} />)
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'No answer arrived, so it may still have been sent. Check the chat in Telegram before you try again.',
+      'No answer arrived, so it may still have been sent. Ask the app you came from for its status before you try again.',
     )
     expect(screen.queryByRole('button', { name: /Confirm|Try again/ })).toBeNull()
   })
@@ -241,7 +240,7 @@ describe('ConfirmPage', () => {
     expect(server.sent('/api/sign/start')).toHaveLength(2)
   })
 
-  it('turns the payment down, as Telegram’s Cancel does', async () => {
+  it('turns the payment down', async () => {
     const browser = installPasskeys()
     browser.get.mockRejectedValue(refused())
     const server = stubServer()
@@ -285,7 +284,7 @@ describe('ConfirmPage', () => {
     expect(nav.close).not.toHaveBeenCalled()
   })
 
-  it('goes back to Telegram by itself once it is sent on a phone, and closes the tab', async () => {
+  it('closes the tab once it is sent on an iPhone and the user goes back to their app, opening nothing', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const browser = installPasskeys()
     browser.get.mockResolvedValue(signedCredential(PASSKEY_CREDENTIAL))
@@ -294,9 +293,8 @@ describe('ConfirmPage', () => {
     render(<ConfirmPage token={TOKEN} />)
 
     expect(await screen.findByRole('heading', { name: /Sent/ })).toBeInTheDocument()
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
     expect(nav.go).not.toHaveBeenCalled()
-    await act(() => vi.advanceTimersByTimeAsync(1_500))
-    expect(nav.go).toHaveBeenCalledWith('tg://resolve?domain=MitfahBot')
 
     putAway()
     expect(nav.close).toHaveBeenCalledTimes(1)
@@ -335,7 +333,7 @@ describe('ConfirmPage', () => {
     expect(screen.getByRole('link', { name: 'Open in browser' })).toHaveAttribute('href', intent)
   })
 
-  it('stays put once it is sent on Android, where Back goes back to Telegram, and closes the tab', async () => {
+  it('does the same on Android', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const browser = installPasskeys()
     browser.get.mockResolvedValue(signedCredential(PASSKEY_CREDENTIAL))
@@ -345,34 +343,11 @@ describe('ConfirmPage', () => {
 
     expect(await screen.findByRole('heading', { name: /Sent/ })).toBeInTheDocument()
     await act(() => vi.advanceTimersByTimeAsync(5_000))
-    // Chrome won't open an app from a timer: the link is there for a tap.
     expect(nav.go).not.toHaveBeenCalled()
-    expect(screen.getByRole('link', { name: 'Back to Telegram' })).toHaveAttribute('href', 'https://t.me/MitfahBot')
+    expect(screen.getByText('You can close this page and go back to the app you came from.')).toBeInTheDocument()
 
     putAway()
     expect(nav.close).toHaveBeenCalledTimes(1)
-  })
-
-  it("sends an AI app's payment back to the app it came from, not to Telegram", async () => {
-    const browser = installPasskeys()
-    browser.get.mockResolvedValue(signedCredential(PASSKEY_CREDENTIAL))
-    stubServer({ origin: 'mcp' })
-    render(<ConfirmPage token={TOKEN} />)
-
-    expect(await screen.findByText(SENT)).toBeInTheDocument()
-    expect(screen.getByText('You can close this page and go back to the app you came from.')).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Back to Telegram' })).toBeNull()
-  })
-
-  it("sends the user to the AI app, not Telegram, when no answer arrived", async () => {
-    const browser = installPasskeys()
-    browser.get.mockResolvedValue(signedCredential(PASSKEY_CREDENTIAL))
-    stubServer({ origin: 'mcp', finish: 'offline' })
-    render(<ConfirmPage token={TOKEN} />)
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'No answer arrived, so it may still have been sent. Ask the app you came from for its status before you try again.',
-    )
   })
 
   it("offers the phone's own browser once a tapped prompt gives nothing, as in another app's browser", async () => {

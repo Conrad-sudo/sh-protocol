@@ -1,30 +1,28 @@
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../api/client'
 import { cancelSign, finishSign, startSign } from '../api/sign'
-import { telegramBotUrl } from '../api/telegram'
 import type { PasskeyAssertionJSON, SignCost, SignStart } from '../api/types'
 import { useNow } from '../hooks/useNow'
 import { explainError } from '../lib/errors'
 import { isPasskeyError, signWithPasskey } from '../lib/passkey'
 import { readChoice, resolveTheme, systemPrefersDark } from '../theme/themeStore'
-import { browserNav, browserUrl, phone, telegramAppUrl, telegramBrowser, whenLeft, type Phone } from './browser'
+import { browserNav, browserUrl, phone, telegramBrowser, whenLeft, type Phone } from './browser'
 
 /*
- * The page a Telegram quote's "Confirm with passkey" button opens: /c/<token>. Telegram may not sign
- * anything but TON inside its own apps, so the approval happens here, on mitfah.com, with the passkey
- * on this device. There is no sign-in: the link's token (single use, as long as the quote) says whose
- * payment it is, and the server sends it only with a passkey that wallet trusts. An AI app's quote
- * (Claude, ChatGPT over MCP) hands the user the same kind of link; the page then says to go back to
- * "the app you came from" rather than to Telegram.
+ * The page an AI app's quote links to: /c/<token>. An app (Claude, ChatGPT over MCP) can prepare a
+ * payment but never send one, so the approval happens here, on mitfah.com, with the passkey on this
+ * device. There is no sign-in: the link's token (single use, as long as the quote) says whose payment
+ * it is, and the server sends it only with a passkey that wallet trusts. Once it is done, the page
+ * says to go back to the app you came from. (Until 2026-11-30 the Telegram bot's quote cards linked
+ * here too.)
  *
  * It starts the confirmation as the page loads and opens the passkey prompt at once: iOS Safari
  * allows one prompt per page load without a tap. Refused for want of a tap, the page shows one big
  * Confirm button, whose tap opens the prompt again.
  *
- * Telegram's own browser can't use passkeys at all, so there the page asks nothing: it reopens itself
- * in the phone's own browser (Safari on an iPhone) and closes Telegram's behind it (./browser). Once
- * the payment is sent or turned down on an iPhone, the page goes back to the chat in Telegram by
- * itself; Android's Back button does that there.
+ * Telegram's own browser can't use passkeys at all, and a link can still be opened there, so there the
+ * page asks nothing: it reopens itself in the phone's own browser (Safari on an iPhone) and closes
+ * Telegram's behind it (./browser).
  *
  * Other apps' own browsers may refuse passkeys too (an AI app's, say), with no sign to spot them by.
  * So on a phone, once a tapped prompt gives no signature, the page also offers to open itself in the
@@ -33,9 +31,6 @@ import { browserNav, browserUrl, phone, telegramAppUrl, telegramBrowser, whenLef
 
 /** A confirmation left waiting for the tap is started again this often, so its fees stay fresh. */
 const REFRESH_MS = 50_000
-
-/** How long "Sent" stays in view before the page goes back to Telegram. */
-const RETURN_MS = 1_500
 
 interface Note {
   tone: 'info' | 'error'
@@ -111,25 +106,14 @@ function finishFailed(error: unknown, start: SignStart): View {
   // It may have reached the server and gone out, so this page never offers to send it again.
   return {
     kind: 'failed',
-    text: `No answer arrived, so it may still have been sent. ${
-      fromAnApp(start)
-        ? 'Ask the app you came from for its status before you try again.'
-        : 'Check the chat in Telegram before you try again.'
-    }`,
+    text: 'No answer arrived, so it may still have been sent. Ask the app you came from for its status before you try again.',
     start,
     retry: false,
   }
 }
 
-/** Whether an AI app (over MCP) asked for this payment, rather than Telegram. */
-function fromAnApp(start?: SignStart): boolean {
-  return start?.summary.origin === 'mcp'
-}
-
-/** Where to ask for a fresh confirmation: Telegram's, or the app's when it isn't known to be Telegram's. */
-function askAgain(start?: SignStart): string {
-  return start && !fromAnApp(start) ? 'Ask again in Telegram.' : 'Ask again in the app you came from.'
-}
+/** Where to ask for a fresh confirmation. */
+const ASK_AGAIN = 'Ask again in the app you came from.'
 
 /** Why the prompt gave no signature, for the line under the Confirm button. */
 function passkeyNote(error: unknown): Note {
@@ -228,21 +212,12 @@ export function ConfirmPage({ token }: { token: string | null }) {
     )
   }, [inTelegram])
 
-  // Done on a phone: this tab closes once Telegram is in front, and an iPhone goes back to it by
-  // itself (iOS asks first). Chrome won't open an app from a timer, so Android goes back with Back.
+  // Done on a phone: this tab closes once the user goes back to the app they came from.
   const done = view.kind === 'sent' || view.kind === 'declined'
-  const bot = done ? view.start.telegram_bot : null
   useEffect(() => {
-    const on = phone()
-    if (!done || !on) return
-    const timer =
-      on === 'ios' && bot && BOT.test(bot) ? setTimeout(() => browserNav.go(telegramAppUrl(bot)), RETURN_MS) : undefined
-    const stop = whenLeft(() => browserNav.close())
-    return () => {
-      clearTimeout(timer)
-      stop()
-    }
-  }, [done, bot])
+    if (!done || !phone()) return
+    return whenLeft(() => browserNav.close())
+  }, [done])
 
   // While it waits for the tap, the confirmation is built again now and then (fresh fees).
   const waiting = view.kind === 'ready' && view.step === 'tap'
@@ -297,7 +272,7 @@ export function ConfirmPage({ token }: { token: string | null }) {
     )
   }
 
-  /** "Don't send it": turns the quote down, as Telegram's Cancel does. */
+  /** "Don't send it": turns the quote down, as the web chat card's Cancel does. */
   const decline = () => {
     if (!token || view.kind !== 'ready') return
     const { start } = view
@@ -376,8 +351,8 @@ function Body({
       return (
         <>
           <h1>This confirmation has expired.</h1>
-          <p>{askAgain(view.start)}</p>
-          <BackTo start={view.start} />
+          <p>{ASK_AGAIN}</p>
+          <BackTo />
         </>
       )
     case 'no-passkey':
@@ -399,7 +374,7 @@ function Body({
             Sent <span aria-hidden="true">✓</span>
           </h1>
           <p className="mfc-outcome">{view.outcome}</p>
-          <BackTo start={view.start} />
+          <BackTo />
         </>
       )
     case 'declined':
@@ -407,7 +382,7 @@ function Body({
         <>
           <h1>Not sent</h1>
           <p className="mfc-outcome">{view.outcome}</p>
-          <BackTo start={view.start} />
+          <BackTo />
         </>
       )
     case 'failed':
@@ -422,7 +397,7 @@ function Body({
               Try again
             </button>
           ) : (
-            !view.elsewhere && <BackTo start={view.start} />
+            !view.elsewhere && <BackTo />
           )}
           {view.elsewhere && <OpenElsewhere />}
         </>
@@ -433,8 +408,8 @@ function Body({
         return (
           <>
             <h1>This confirmation has expired.</h1>
-            <p>{askAgain(view.start)}</p>
-            <BackTo start={view.start} />
+            <p>{ASK_AGAIN}</p>
+            <BackTo />
           </>
         )
       }
@@ -521,20 +496,7 @@ function OpenElsewhere() {
   )
 }
 
-/** The way back: to Telegram, or for an AI app's payment (or one not known), to the app it came from. */
-function BackTo({ start }: { start?: SignStart }) {
-  if (!start || fromAnApp(start)) return <p className="mfc-meta">You can close this page and go back to the app you came from.</p>
-  return <BackToTelegram bot={start.telegram_bot} />
-}
-
-/** Telegram usernames: 5-32 letters, digits and underscores. */
-const BOT = /^[A-Za-z0-9_]{5,32}$/
-
-function BackToTelegram({ bot }: { bot?: string | null }) {
-  if (!bot || !BOT.test(bot)) return <p className="mfc-meta">You can close this page and go back to Telegram.</p>
-  return (
-    <a className="mfc-button mfc-secondary" href={telegramBotUrl(bot)}>
-      Back to Telegram
-    </a>
-  )
+/** The way back: to the app the payment came from. */
+function BackTo() {
+  return <p className="mfc-meta">You can close this page and go back to the app you came from.</p>
 }

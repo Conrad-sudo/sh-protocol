@@ -6,7 +6,7 @@ Every write tool stops at a quote. It builds the calldata, prices the whole User
 the chain, and parks the result here under a random id; nothing is signed and nothing is sent.
 Nothing the model can call sends it, either. A quote is sent only when the user approves it with
 their passkey -- Face ID, a fingerprint or a PIN, on their own device -- from a card the CODE writes
-(signing.py): in the web chat, or behind the link in the Telegram message.
+(signing.py): in the web chat, or behind the link an AI app is given.
 
 That split is the point. Before passkeys the only thing standing between an instruction the model
 read somewhere and a transaction was, first, the system prompt asking it to wait for a yes, and
@@ -32,10 +32,11 @@ says. This makes the agent's claims checkable against code-written text and boun
 one transaction; it does not decide for the user. See THREAT_MODEL 4.2.
 
 The store is per-process and in memory, deliberately: a quote raised but never offered dies with the
-process that raised it. An OFFERED quote is also frozen in the database (sign_requests), because the
-Telegram bot raises quotes in its own process while their approval page posts to the API. So this
-store asks the database which of its quotes the other process has already dealt with
-(_forget_closed) before saying one is still waiting.
+process that raised it. An OFFERED quote is also frozen in the database (sign_requests), because
+the process that raised it need not be the one that sends it: the CLI agent (`make agent`) raises
+quotes in its own process while every approval posts to the API. So this store asks the database
+which of its quotes another process has already dealt with (_forget_closed) before saying one is
+still waiting.
 """
 import secrets
 import threading
@@ -317,7 +318,7 @@ def offered(user_id: int, chain_id: int) -> PendingTransaction | None:
 def fee_text(cost: dict) -> str:
     """
     A quote's fees, network and Mitfah's together, as one figure: "$0.35", or in the native asset
-    when it couldn't be priced. What a card shows, in Telegram and on the web.
+    when it couldn't be priced. What a card shows.
     """
     if "total_usd" in cost:
         usd = cost["total_usd"]

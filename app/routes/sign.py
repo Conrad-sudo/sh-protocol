@@ -1,13 +1,13 @@
 """
-Approving a quote with a passkey: ONE flow for the web chat's card, the dashboard, and the page a
-Telegram card links to (/c/<token>).
+Approving a quote with a passkey: ONE flow for the web chat's card, the dashboard, and the page an
+AI app's quote links to (/c/<token>).
 
   POST /api/sign/start   the op to approve, built now, and its hash as the WebAuthn challenge
   POST /api/sign/finish  the passkey's assertion: checked, packed, simulated, sent
   POST /api/sign/cancel  drop a card still waiting
 
-The web chat names a quote under its JWT ({chain_id, quote_id}); the Telegram page has no session
-and names it by the link's token instead, which only that card carried. Either way the account is
+The web chat names a quote under its JWT ({chain_id, quote_id}); the linked page has no session
+and names it by the link's token instead, which only that quote carried. Either way the account is
 the request's own -- the JWT or the token must match it -- and nothing the browser sends picks the
 wallet, the network or the transaction: those were frozen when the card was offered (signing.py).
 """
@@ -16,7 +16,6 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 import signing
-import telegram_notify
 from auth import decode_access_token
 from chat_limits import CHAT_RATE_LIMIT
 from routes.chat import _chat_rate_key, _chat_turn
@@ -25,7 +24,7 @@ from smart_wallet_agent import CANCELLED_REPLY, cancel_signed, confirm_signed
 
 router = APIRouter()
 
-# The bearer token is optional here: the Telegram page has none, and uses the link's token.
+# The bearer token is optional here: the linked page has none, and uses the link's token.
 _bearer = HTTPBearer(auto_error=False)
 
 # quotes.put's ids are token_urlsafe(9); a link token is token_urlsafe(24); a sign_id token_urlsafe(16).
@@ -33,7 +32,7 @@ _ID = r"^[A-Za-z0-9_-]+$"
 
 
 class RequestRef(BaseModel):
-    """Which request: the web chat's {chain_id, quote_id} under its JWT, or a Telegram link's token."""
+    """Which request: the web chat's {chain_id, quote_id} under its JWT, or a link's token."""
 
     chain_id: int | None = None
     quote_id: str | None = Field(default=None, min_length=1, max_length=32, pattern=_ID)
@@ -46,7 +45,7 @@ class FinishRequest(BaseModel):
     sign_id: str = Field(min_length=8, max_length=64, pattern=_ID)
     # The browser's AuthenticationResponseJSON, as navigator.credentials.get() returned it.
     credential: dict
-    # The Telegram link's token, when there is no JWT.
+    # The link's token, when there is no JWT.
     token: str | None = Field(default=None, min_length=16, max_length=64, pattern=_ID)
 
 
@@ -122,8 +121,7 @@ def sign_finish(request: Request, req: FinishRequest, user_id: int | None = Depe
     runs in the background (landing.py), and GET /api/transactions/{transaction_id} follows it.
 
     The tap and its outcome go into the conversation, and a sent transaction starts the chat afresh
-    on the next turn (smart_wallet_agent.confirm_signed). For a card offered in Telegram, the outcome
-    is posted to that chat as well, and the card's buttons come off (telegram_notify).
+    on the next turn (smart_wallet_agent.confirm_signed).
 
     It runs as a turn (routes.chat._chat_turn), on a tap's slot: never beside a message of the same
     account's being answered, whose final write would otherwise undo the record of this one.
@@ -156,7 +154,6 @@ def sign_finish(request: Request, req: FinishRequest, user_id: int | None = Depe
         except signing.Expired:
             raise HTTPException(status.HTTP_409_CONFLICT, signing.EXPIRED)
         confirmed = confirm_signed(approved)
-    telegram_notify.tell(found, confirmed.text, confirmed.landed)
     if confirmed.status == "failed":
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, confirmed.reason)
     return {"status": confirmed.status, "outcome": confirmed.text, "transaction_id": confirmed.transaction_id}
@@ -167,8 +164,7 @@ def sign_finish(request: Request, req: FinishRequest, user_id: int | None = Depe
 def sign_cancel(request: Request, ref: RequestRef, user_id: int | None = Depends(_optional_user)):
     """
     Drops a card that is still waiting: its request can no longer be approved, its quote is
-    dropped where this process holds it, and the cancel goes into the conversation. A Telegram
-    card's buttons come off and the chat is told.
+    dropped where this process holds it, and the cancel goes into the conversation.
 
     @return  {"outcome": CANCELLED_REPLY}.
     @raises HTTPException as /api/sign/start finds the request (401, 422, 404).
@@ -177,5 +173,4 @@ def sign_cancel(request: Request, ref: RequestRef, user_id: int | None = Depends
     with _chat_turn(found["user_id"], tap=True):
         if not cancel_signed(found):
             raise HTTPException(status.HTTP_404_NOT_FOUND, signing.EXPIRED)
-    telegram_notify.tell(found, CANCELLED_REPLY)
     return {"outcome": CANCELLED_REPLY}

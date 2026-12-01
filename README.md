@@ -17,7 +17,7 @@ It is built from the standards the ecosystem is converging on:
 - **ERC-8004** agent identity and reputation — the protocol's agent is a registered on-chain identity that users can review
 - **Chainlink** price feeds — every limit and fee is expressed in US dollars, on every chain
 
-The reference application is a **web app** in `web/`: sign in with a browser wallet, deploy a wallet with one signature, set its rules, and talk to the assistant on the web or in Telegram.
+The reference application is a **web app** in `web/`: sign in with a browser wallet, deploy a wallet with one signature, set its rules, and talk to the assistant on the web. A Telegram bot sends alerts and answers read-only commands.
 
 ---
 
@@ -98,7 +98,7 @@ SHTreasury  (operator — admin root, fee sink)
 ```
 "Swap $200 of ETH for USDC"
    │
-   ▼  app (web / Telegram / CLI) → API → agent runtime
+   ▼  app (web / CLI) → API → agent runtime
    │     agent checks remaining budget, gets a quote, runs a preflight
    ▼  integrations build [approve, swap, approve 0] as one batch
    ▼  the user taps Confirm and approves with their passkey (Face ID / fingerprint / PIN),
@@ -149,7 +149,7 @@ Celo has partial scaffolding in the Python layer but no contract deployment path
 - Node 22.22+ — only for the web app in `web/`
 - An LLM API key — `DEEPSEEK_API_KEY` by default, or any other LangChain chat model
 - An Alchemy API key — for live Sepolia, the mainnet / BSC / Arbitrum / Base forks, and the History tab on Base
-- *(Optional)* A Telegram bot from [@BotFather](https://t.me/BotFather) — one bot serves every network — only for `make bot`
+- *(Optional)* A Telegram bot from [@BotFather](https://t.me/BotFather) — one bot serves every network — for alerts and `make bot`
 
 ## Clone and install
 
@@ -201,7 +201,7 @@ CI (`.github/workflows/test.yml`) checks the smart contracts only, on every push
 | Document | Contents |
 |---|---|
 | [docs/contracts.md](docs/contracts.md) | Every contract, the spending-limit design, the fee, the test suite |
-| [docs/app.md](docs/app.md) | Agent runtime, integrations, bundler, API and Telegram bot |
+| [docs/app.md](docs/app.md) | Agent runtime, integrations, bundler, API, keeper and Telegram alerts |
 | [web/README.md](web/README.md) | The web app |
 | [docs/environment.md](docs/environment.md) | Environment variables |
 | [docs/setup.md](docs/setup.md) | Local, fork and live deployments |

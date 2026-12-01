@@ -111,7 +111,7 @@ describe('TelegramCard', () => {
     server.linked = true
     await advance(3_000)
     expect(await screen.findByText('Linked')).toBeInTheDocument()
-    expect(screen.getByText('Telegram linked. You can now chat with your assistant there.')).toBeInTheDocument()
+    expect(screen.getByText('Telegram linked. Mitfah will send your alerts there.')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open Telegram' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '@mitfah_bot' })).toHaveAttribute('href', 'https://t.me/mitfah_bot')
 

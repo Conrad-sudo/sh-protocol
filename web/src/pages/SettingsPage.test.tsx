@@ -44,7 +44,7 @@ describe('SettingsPage: chat history', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Delete all' }))
     const dialog = await screen.findByRole('alertdialog')
-    expect(dialog).toHaveTextContent(/every network, Telegram included/)
+    expect(dialog).toHaveTextContent(/your conversations on every network\. This can't be undone/)
     expect(dialog).toHaveTextContent(/contacts, limits and history stay/)
     await user.click(within(dialog).getByRole('button', { name: 'Delete all' }))
 

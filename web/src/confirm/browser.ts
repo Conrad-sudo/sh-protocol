@@ -1,8 +1,8 @@
 /*
- * Where the confirm page is open, and how it leaves. Telegram's own browser can't use passkeys on
- * either phone, so the page hands itself to the phone's own browser, which can (Face ID, a
- * fingerprint, the screen lock), and closes Telegram's browser behind it. Once the payment is done
- * there, it heads back to Telegram.
+ * Where the confirm page (and the /guard page a theft-protection alert links to) is open, and how it
+ * leaves. Telegram's own browser can't use passkeys on either phone, so the page hands itself to the
+ * phone's own browser, which can (Face ID, a fingerprint, the screen lock), and closes Telegram's
+ * browser behind it.
  *
  * Read in Telegram-iOS (submodules/BrowserUI/Sources/BrowserWebContent.swift, 2026-10-26):
  * - Its browser is a web view inside the app, and iOS lets an app's web view use passkeys only for
@@ -25,8 +25,6 @@
  *   no tap. intent://<host><path>#Intent;scheme=https;end names no app, so Android opens the
  *   https address in the phone's default browser: Telegram claims only t.me and telegram.me.
  * - window.close() closes the browser (onCloseWindow), on the same terms as WebKit's.
- * - Chrome won't open an app from a timer (developer.chrome.com/docs/android/intents), so on Android
- *   the way back is Back, or the page's Back to Telegram link.
  */
 
 export type Phone = 'ios' | 'android'
@@ -50,11 +48,6 @@ export function browserUrl(href: string, on: Phone): string {
   if (on === 'ios') return `x-safari-${href}`
   const url = new URL(href)
   return `intent://${url.host}${url.pathname}${url.search}#Intent;scheme=${url.protocol.slice(0, -1)};end`
-}
-
-/** Opens the chat with the bot in the Telegram app, from a browser beside it. */
-export function telegramAppUrl(bot: string): string {
-  return `tg://resolve?domain=${bot}`
 }
 
 /** Leaving the page, in one place so tests can watch it: jsdom can't navigate or close a window. */

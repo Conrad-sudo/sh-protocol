@@ -10,8 +10,9 @@ the moment two users act at once.
 
 Nonces are therefore handed out from a cached per-key counter, under a lock of that key's own,
 instead of being read from the node on every send. The lock covers ONE process only, which is why
-the API and the Telegram bot each bundle with keys of their own (see bundler.use_bundler_key): two
-processes sharing a key would each keep their own counter and hand out the same nonces.
+no two processes may send with the same key -- the keeper has KEEPER_KEY, the API its bundler keys,
+and the CLI agent, which borrows the API's, must not run beside it: two processes sharing a key
+would each keep their own counter and hand out the same nonces.
 """
 
 import threading

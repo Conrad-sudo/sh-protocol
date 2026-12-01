@@ -619,20 +619,14 @@ def test_quotes(c: TestClient):
     schemas = str([t["inputSchema"] for t in tools.values()])
     check("still no schema says 'or null'", "anyOf" not in schemas and "'null'" not in schemas)
 
-    # A web chat card and a Telegram card wait on Sepolia, and a web card on Ethereum.
+    # A web chat card and an earlier app's card wait on Sepolia, and a web card on Ethereum.
     web_card = signing.open_request(quotes.put(user, 11155111, elsewhere, "Wrap 1 ETH", [], priced, {"total_usd": 0.3}), signing.WEB)
-    tg_card = signing.open_request(quotes.put(user, 11155111, elsewhere, "Wrap 2 ETH", [], priced, {"total_usd": 0.3}),
-                                   signing.TELEGRAM, telegram_chat_id=4242)
+    app_card = signing.open_request(quotes.put(user, 11155111, elsewhere, "Wrap 2 ETH", [], priced, {"total_usd": 0.3}),
+                                    signing.MCP)
     other_net = signing.open_request(quotes.put(user, 1, elsewhere, "Wrap 3 ETH", [], priced, {"total_usd": 0.3}), signing.WEB)
-    told = []
-    real_tell = mcp_tools.telegram_notify.tell
-    mcp_tools.telegram_notify.tell = lambda request, text, landed=None: told.append((request["id"], text))
-    try:
-        with stand_in(transfer_erc20, quotes_a_transfer):
-            err, q = call_tool(c, access, "transfer_erc20",
-                               {"network": "sepolia", "token": "usdc", "recipient": "sandy", "amount": 5})
-    finally:
-        mcp_tools.telegram_notify.tell = real_tell
+    with stand_in(transfer_erc20, quotes_a_transfer):
+        err, q = call_tool(c, access, "transfer_erc20",
+                           {"network": "sepolia", "token": "usdc", "recipient": "sandy", "amount": 5})
     check("a quote comes back waiting for approval", not err and q.get("status") == "waiting_for_approval", str(q))
     check("written from the quote: action, network, fees, limit, expiry",
           q.get("action") == "Transfer 5 USDC to sandy" and q.get("network") == "Sepolia" and q.get("fees") == "$0.35"
@@ -651,10 +645,9 @@ def test_quotes(c: TestClient):
           signing.summary(request, signing.thaw(request))["origin"] == "mcp")
     check("the web chat's card on Sepolia is cancelled (one card per network)",
           db.get_sign_request(web_card.request["id"])["status"] == "cancelled")
-    check("so is the Telegram card, and its chat is told",
-          db.get_sign_request(tg_card.request["id"])["status"] == "cancelled"
-          # (telegram_notify.tell itself passes over the web card's request: it acts on Telegram's only)
-          and (tg_card.request["id"], "Cancelled: a newer request from Claude replaced it. Nothing was sent.") in told, str(told))
+    check("so is the earlier app's card, and its link is dead",
+          db.get_sign_request(app_card.request["id"])["status"] == "cancelled"
+          and c.post("/api/sign/start", json={"token": app_card.token}).status_code == 404)
     check("a card on another network is left alone", db.get_sign_request(other_net.request["id"])["status"] == "open")
 
     err, s = call_tool(c, access, "get_transaction_status", {"quote_id": q["quote_id"]})

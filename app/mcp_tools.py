@@ -26,9 +26,8 @@ toward the account's message limits (QUOTE_LIMITS), and gets a fresh turn id. Wh
 turn raised is offered as the web chat offers its card (signing.offer), with origin MCP, which gives
 it a link token: the result, written HERE from the quote and not from the tool's chat text, carries
 the /c/<token> link where the user approves it with their passkey. No tool can send. The offer voids
-any other card waiting on that network, in the web chat or Telegram (one card at a time, which is
-what stopped a double payment on 2026-10-22); a Telegram card it voids loses its buttons, as a
-cancel's does.
+any other card waiting on that network, in the web chat or another app's (one card at a time, which
+is what stopped a double payment on 2026-10-22).
 
 get_transaction_status and cancel_transaction answer for a quote an AI app raised, by its id.
 
@@ -69,7 +68,6 @@ import agents
 import mcp_auth
 import quotes
 import signing
-import telegram_notify
 from agent_context import AgentContext
 from chat_limits import CHAT_RATE_LIMIT
 from constants import get_chain_display_name
@@ -128,7 +126,7 @@ _rate_limiter = strategies.MovingWindowRateLimiter(storage.MemoryStorage())
 _pool: tuple[asyncio.AbstractEventLoop, anyio.CapacityLimiter] | None = None
 
 # Quotes count toward the same limits as messages to the assistant, per account. Counted apart from
-# the web chat's (slowapi) and the bot's, as those two already are from each other (chat_limits.py).
+# the web chat's (slowapi), so one account's worst case is twice CHAT_RATE_LIMIT (chat_limits.py).
 QUOTE_LIMITS = parse_many(CHAT_RATE_LIMIT)
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -363,8 +361,6 @@ def _quote(tool: BaseTool, caller: dict, chain_id: int, args: dict) -> Any:
             for pending in quotes.raised_in(user_id, chain_id, turn_id):
                 quotes.drop(user_id, pending.quote_id, chain_id)
             return told
-    for request in offered.superseded:
-        telegram_notify.tell(request, f"Cancelled: a newer request from {caller['name']} replaced it. Nothing was sent.")
     return quote_result(offered)
 
 
@@ -687,8 +683,8 @@ def _app_request(user_id: int, quote_id: str) -> dict:
     The sign request of a quote an AI app raised for this account, or of an agent trade, on whichever
     of its networks.
 
-    @raises ToolError  When there is none: unknown, another account's, or made in the web chat or
-                       Telegram (an app gets only the ids of its own quotes).
+    @raises ToolError  When there is none: unknown, another account's, or made in the web chat
+                       (an app gets only the ids of its own quotes).
     """
     for chain_id in get_wallet_chains(user_id):
         request = get_sign_request_by_quote(user_id, chain_id, quote_id)

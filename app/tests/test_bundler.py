@@ -528,15 +528,15 @@ class Pool:
 def test_bundler_pool():
     print("\n[8] the bundler key pool: each op to the least busy key, a wallet's ops to one key")
     keys = {f"POOL_TEST_{n}": keccak(text=f"env key {n}").hex() for n in (1, 2, 4)}
-    saved_prefix = bundler._bundler_key_env
+    saved_prefix = bundler.API_BUNDLER_ENV
     os.environ.update(keys)
     try:
-        bundler._bundler_key_env = "POOL_TEST"
+        bundler.API_BUNDLER_ENV = "POOL_TEST"
         accounts = [a.address for a in bundler.bundler_keys()]
-        check("a process's keys are <prefix>_1, _2, ... up to the first number not set",
+        check("the keys are <prefix>_1, _2, ... up to the first number not set",
               accounts == [Account.from_key(keys[f"POOL_TEST_{n}"]).address for n in (1, 2)], str(accounts))
         check("...and quotes are simulated from the first", bundler.resolve_bundler().address == accounts[0])
-        bundler._bundler_key_env = "POOL_TEST_NONE"
+        bundler.API_BUNDLER_ENV = "POOL_TEST_NONE"
         try:
             bundler.bundler_keys()
             check("a process with no key at all is refused", False, "it got keys")
@@ -544,7 +544,7 @@ def test_bundler_pool():
             check("a process with no key at all is refused, naming the key it looked for",
                   "POOL_TEST_NONE_1 is not set" in str(e), str(e))
     finally:
-        bundler._bundler_key_env = saved_prefix
+        bundler.API_BUNDLER_ENV = saved_prefix
         for prefix in ("POOL_TEST", "POOL_TEST_NONE"):
             bundler._bundler_keys.pop(prefix, None)
         for name in keys:

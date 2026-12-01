@@ -158,22 +158,20 @@ PRIVATE_SEND_RPC_URLS = {
 }
 _private_send_w3: dict[str, Web3] = {}
 
-# Which EOAs sign handleOps is decided by the PROCESS, not the chain. The API and the Telegram bot
-# are separate processes, and tx_sender's nonce counter only coordinates threads within one: two
-# processes signing with ONE key would hand out the same nonce and replace each other's
-# transactions. So each process has keys of its own. The API's are the default; telebot.py switches
-# at startup. Anything else that runs the agent in a process of its own (the CLI agent, the smoke
-# test) signs with the API's keys, and so must not run beside the API.
+# Which EOAs sign handleOps: the API's keys. tx_sender's nonce counter only coordinates threads
+# within one process, so two processes signing with ONE key would hand out the same nonce and
+# replace each other's transactions. Anything else that runs the agent in a process of its own (the
+# CLI agent, the smoke test) signs with these same keys, and so must not run beside the API. (The
+# Telegram bot had keys of its own, TELEGRAM_BUNDLER_n, until 2026-11-30, when it stopped sending
+# anything.)
 #
-# Each process holds a small pool of keys, numbered from 1 in .env (API_BUNDLER_1, API_BUNDLER_2,
-# ...), each with its own nonce counter and its own Lane. The chain mines one key's transactions
+# The API holds a small pool of keys, numbered from 1 in .env (API_BUNDLER_1, API_BUNDLER_2, ...),
+# each with its own nonce counter and its own Lane. The chain mines one key's transactions
 # strictly in nonce order, so with one key a stuck transaction held up every send behind it, for up
 # to ~4 minutes (tx_sender's fee bumps). With a pool, a new op goes to the least busy key
 # (pick_bundler), so a stall holds up only its own lane. The first key is also the deployer and
 # protocol owner on every fork and on live Sepolia (deploy_wallet.LIVE_PRIVATE_KEY_ENV).
 API_BUNDLER_ENV = "API_BUNDLER"
-TELEGRAM_BUNDLER_ENV = "TELEGRAM_BUNDLER"
-_bundler_key_env = API_BUNDLER_ENV
 
 
 @dataclass
@@ -290,27 +288,14 @@ class SubmittedUserOp:
     bundle: "Bundle"     # the handleOps carrying it
 
 
-def use_bundler_key(env_name: str) -> None:
-    """
-    Selects the env vars holding the keys this process signs handleOps with.
-
-    Called once at startup by any process that must not share the API's keys (telebot.py).
-
-    @param env_name  API_BUNDLER_ENV or TELEGRAM_BUNDLER_ENV: the keys are <env_name>_1, _2, ...
-    """
-    global _bundler_key_env
-    if env_name not in (API_BUNDLER_ENV, TELEGRAM_BUNDLER_ENV):
-        raise ValueError(f"Unknown bundler key '{env_name}'")
-    _bundler_key_env = env_name
-
-
-# Env var prefix -> its accounts, derived once.
+# Env var prefix -> its accounts, derived once. By prefix, so a test can point API_BUNDLER_ENV at
+# keys of its own.
 _bundler_keys: dict[str, list[LocalAccount]] = {}
 
 
 def bundler_keys() -> list[LocalAccount]:
     """
-    This process's bundler accounts: <prefix>_1, <prefix>_2, ... up to the first number not set.
+    The bundler accounts: API_BUNDLER_1, API_BUNDLER_2, ... up to the first number not set.
 
     Each must be a plain EOA on every chain it bundles for: the EntryPoint pays the beneficiary with
     a bare ETH send, which reverts AA91 against an address carrying code. That is why the well-known
@@ -319,14 +304,15 @@ def bundler_keys() -> list[LocalAccount]:
 
     @raises RuntimeError if not even the first key is set.
     """
-    if _bundler_key_env not in _bundler_keys:
+    prefix = API_BUNDLER_ENV
+    if prefix not in _bundler_keys:
         accounts = []
-        while key := os.getenv(f"{_bundler_key_env}_{len(accounts) + 1}"):
+        while key := os.getenv(f"{prefix}_{len(accounts) + 1}"):
             accounts.append(Account.from_key(key))
         if not accounts:
-            raise RuntimeError(f"{_bundler_key_env}_1 is not set -- this process has no bundler key.")
-        _bundler_keys[_bundler_key_env] = accounts
-    return _bundler_keys[_bundler_key_env]
+            raise RuntimeError(f"{prefix}_1 is not set -- this process has no bundler key.")
+        _bundler_keys[prefix] = accounts
+    return _bundler_keys[prefix]
 
 
 def resolve_bundler() -> LocalAccount:

@@ -344,26 +344,12 @@ describe('AssistantPage', () => {
     expect(within(aside).getByRole('link', { name: 'Manage contacts' })).toHaveAttribute('href', '/contacts')
   })
 
-  it('opens the Telegram bot once Telegram is linked', async () => {
+  it('offers no Telegram chat: the bot only sends alerts', async () => {
     stubServer({ telegramLinked: true, telegramBot: 'mitfah_bot' })
     await renderRoutes(routes, '/assistant')
-
-    const open = await screen.findByRole('link', { name: 'Open in Telegram' })
-    expect(open).toHaveAttribute('href', 'https://t.me/mitfah_bot')
-    expect(open).toHaveAttribute('target', '_blank')
-    expect(open).toHaveAttribute('rel', 'noopener noreferrer')
-  })
-
-  it('offers no Telegram link before Telegram is linked, or where the server runs no bot', async () => {
-    for (const options of [{ telegramBot: 'mitfah_bot' }, { telegramLinked: true }]) {
-      cleanup()
-      resetClientForTests()
-      stubServer(options)
-      await renderRoutes(routes, '/assistant')
-      // The chat waits for the account, which says both, so the link would be showing by now.
-      await composer()
-      expect(screen.queryByRole('link', { name: 'Open in Telegram' })).not.toBeInTheDocument()
-    }
+    // The chat waits for the account, so a link to the bot would be showing by now.
+    await composer()
+    expect(screen.queryByRole('link', { name: /Telegram/ })).not.toBeInTheDocument()
   })
 
   it('sends on Enter, shows the message at once, and waits for the reply', async () => {
@@ -753,7 +739,7 @@ describe('AssistantPage', () => {
     expect(await within(log()).findByText('what can you do?')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Clear chat' }))
     const dialog = await screen.findByRole('alertdialog')
-    expect(dialog).toHaveTextContent(/Telegram included/)
+    expect(dialog).toHaveTextContent(/forgets this conversation/)
     expect(dialog).toHaveTextContent(/history stay/)
     await user.click(within(dialog).getByRole('button', { name: 'Clear chat' }))
 

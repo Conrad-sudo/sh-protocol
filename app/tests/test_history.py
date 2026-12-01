@@ -1215,19 +1215,6 @@ def test_approvals_are_sent_and_recorded():
               and last_two(user) == [("HumanMessage", "✖️ Cancel"), ("AIMessage", "Cancelled. Nothing was sent.")])
         check("...once", not smart_wallet_agent.cancel_signed(from_page.request))
 
-        one, _ = approve("one")
-        quotes.put(user, CHAIN, turn_id, "two", [], None, {})
-        kept = quotes.put(user, BSC, turn_id, "on BSC", [], None, {})
-        gone = smart_wallet_agent.cancel_quotes(user, CHAIN)
-        check("/cancel drops every quote on the network in use, and only there, with its request",
-              sorted(bool(r) for r in gone) == [False, True] and status_of(one.request) == "cancelled"
-              and not quotes.has_pending(user, CHAIN) and quotes.has_pending(user, BSC), str(gone))
-        check("and records it", last_two(user) == [("HumanMessage", "/cancel"), ("AIMessage", "Cancelled. Nothing was sent.")],
-              str(last_two(user)))
-        size = len(_thread(user))
-        check("with nothing to drop, it records nothing",
-              smart_wallet_agent.cancel_quotes(user, CHAIN) == [] and len(_thread(user)) == size)
-        quotes.drop(user, kept.quote_id)
     finally:
         smart_wallet_agent.agent = original_agent
         smart_wallet_agent.submit_signed, smart_wallet_agent.settle_quoted = original_send

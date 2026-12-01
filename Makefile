@@ -1,6 +1,6 @@
 -include .env
 
-.PHONY: all test clean deploy deploy-all install snapshot anvil bot db agent fund deploy-wallet setup-agent setup-test setup-bot identity-test auth-test custom-tokens-test history-test movements-test explorers-test explorers-live speed-test bundler-test telebot-test chat-limits-test redact-test migrations-test contact-passes-test uniswap-v3-test positions-test position-tools-test ens-test ens-live passkeys-test mcp-test mcp-e2e agents-test chat-memory-test py-test e2e-test agent-smoke load-test api api-prod keeper recurring-test
+.PHONY: all test clean deploy deploy-all install snapshot anvil bot db agent fund deploy-wallet setup-agent setup-test setup-bot identity-test auth-test custom-tokens-test history-test movements-test explorers-test explorers-live speed-test bundler-test telebot-test wallet-alerts-test chat-limits-test redact-test migrations-test contact-passes-test uniswap-v3-test positions-test position-tools-test ens-test ens-live passkeys-test mcp-test mcp-e2e agents-test chat-memory-test py-test e2e-test agent-smoke load-test api api-prod keeper recurring-test
 
 
 
@@ -79,18 +79,21 @@ bundler-test:
 	.venv/bin/python3 app/tests/test_bundler.py
 
 # The Telegram bot: /chain offers only the user's networks the bot can reach (picked for them when
-# there is one) and refuses a forged or group button press; replies name the network, and a "yes"
-# after switching can't confirm the other network's quote; private chats only, one link; a flood
-# past the chat limit makes no model call and gets one notice; replies keep their formatting (web
-# app's rules) and are split to fit; the daily check reaches the right chats. Stand-ins for
-# Telegram, the chain and the model, so offline.
+# there is one) and refuses a forged or group button press; replies name the network and are split
+# to fit; private chats only, one link; the read commands and /protection; a typed message pointed
+# at the web app; no agent loaded and no command that sends. Stand-ins for Telegram and the chain,
+# so offline.
 telebot-test:
 	.venv/bin/python3 app/tests/test_telebot.py
 
-# The chat's rationing (app/chat_limits.py): the minute and day limits, one message running and one
-# waiting per account, a refused message counting nothing, one notice a minute per kind of refusal,
-# the slot freed after a turn that raises, and the web route on the same CHAT_RATE_LIMIT. A fake
-# clock, so offline.
+# The daily wallet warnings (app/wallet_alerts.py) and the keeper's daily round: what they say, that
+# positions are read only on a Uniswap V3 chain, once a day at noon UTC, and one wallet or chat
+# failing doesn't stop the others. Stand-ins for the chain and Telegram, so offline.
+wallet-alerts-test:
+	.venv/bin/python3 app/tests/test_wallet_alerts.py
+
+# The chat's rationing (app/chat_limits.py): slowapi parses CHAT_RATE_LIMIT and applies exactly it to
+# POST /api/chat, and an AI app's quotes count toward the same figures. Offline.
 chat-limits-test:
 	.venv/bin/python3 app/tests/test_chat_limits.py
 
@@ -114,7 +117,7 @@ contact-passes-test:
 uniswap-v3-test:
 	.venv/bin/python3 app/tests/test_uniswap_v3.py
 
-# The dashboard's and Telegram's Uniswap V3 positions reader: spam and empty positions hidden, the
+# The Uniswap V3 positions reader (the dashboard, /positions, the daily alert): spam and empty positions hidden, the
 # native coin named as such, base token first, nothing raised when the chain read fails. Offline.
 positions-test:
 	.venv/bin/python3 app/tests/test_positions.py
@@ -131,8 +134,8 @@ ens-test:
 	.venv/bin/python3 app/tests/test_ens_names.py
 
 # Passkeys: an approval packed as the wallet reads it (against the contract's own known-answer
-# vector), the op deadline in a passkey op's nonce, making and managing passkeys, and a Telegram
-# card's link approved by its token. A soft passkey stands in for the phone. Offline.
+# vector), the op deadline in a passkey op's nonce, making and managing passkeys, and an AI app's
+# quote link approved by its token. A soft passkey stands in for the phone. Offline.
 passkeys-test:
 	.venv/bin/python3 app/tests/test_passkeys.py
 
@@ -174,7 +177,7 @@ ens-live:
 	.venv/bin/python3 app/tests/test_ens_names.py --live
 
 # Everything that runs without a chain.
-py-test: identity-test auth-test contact-passes-test custom-tokens-test history-test movements-test explorers-test speed-test bundler-test telebot-test chat-limits-test redact-test migrations-test uniswap-v3-test positions-test position-tools-test ens-test passkeys-test chat-memory-test recurring-test agents-test mcp-test owner-guard-test
+py-test: identity-test auth-test contact-passes-test custom-tokens-test history-test movements-test explorers-test speed-test bundler-test telebot-test wallet-alerts-test chat-limits-test redact-test migrations-test uniswap-v3-test positions-test position-tools-test ens-test passkeys-test chat-memory-test recurring-test agents-test mcp-test owner-guard-test
 
 # The real journey against a running fork: SIWE sign-in -> deploy -> every owner action -> the
 # eth_call simulations, plus a faked sequencer outage where the chain has one (Arbitrum, Base). Sepolia
@@ -258,7 +261,7 @@ LOCAL_RPC_URL := http://127.0.0.1:$(FORK_PORT_$(ARGS))
 endif
 
 # $(call start_fork,<upstream RPC>,<network name>): forks the upstream at its latest block on that
-# network's port, then gives every bundler key (API_BUNDLER_n, TELEGRAM_BUNDLER_n) and USER_ACCOUNT
+# network's port, then gives every bundler key (API_BUNDLER_n), KEEPER_KEY and USER_ACCOUNT
 # 100 of the native coin each (`fund`) as soon as the node answers, so a fresh fork is ready to deploy to.
 #
 # Anvil runs in the background only so the funding can happen after it starts; the recipe then
@@ -319,15 +322,14 @@ celo-fork:
 
 # anvil_setBalance is a local-fork-only cheat RPC, so this always targets LOCAL_RPC_URL — the port
 # of the fork ARGS names (see FORK_PORT_* above). Every bundler key .env sets needs gas on a local
-# node -- each process's pool, numbered from 1 (bundler.bundler_keys):
+# node -- numbered from 1 (bundler.bundler_keys):
 #   API_BUNDLER_1, _2, ...       the API's. The first is SEPOLIA_ACCOUNT: the deployer and protocol
 #                                owner on every fork too (deploy_wallet.LIVE_PRIVATE_KEY_ENV)
-#   TELEGRAM_BUNDLER_1, _2, ...  the Telegram bot's -- separate keys, so the two processes never
-#                                hand out the same nonce (bundler.use_bundler_key)
 #   KEEPER_KEY                   the keeper's (keeper.py): it pays the gas of recurring payments
+# (The Telegram bot sends nothing, so it has no key: any TELEGRAM_BUNDLER_n left in .env is unused.)
 # The addresses are derived from the keys rather than kept in .env twice. Recursively expanded (=),
 # so cast only runs when `fund` does, and inside an @-silenced recipe, so no key is ever echoed.
-BUNDLER_ADDRESSES = $(foreach key,$(filter API_BUNDLER_% TELEGRAM_BUNDLER_% KEEPER_KEY,$(.VARIABLES)),$(shell cast wallet address --private-key $($(key))))
+BUNDLER_ADDRESSES = $(foreach key,$(filter API_BUNDLER_% KEEPER_KEY,$(.VARIABLES)),$(shell cast wallet address --private-key $($(key))))
 # USER_ACCOUNT is the test user's own EOA (an address, not a key), funded beside the bundlers so
 # it can pay for its own wallet's onboarding on a fresh fork. Left out when .env doesn't set it.
 FUND_ADDRESSES = $(BUNDLER_ADDRESSES) $(USER_ACCOUNT)
@@ -440,11 +442,12 @@ deploy-wallet: fund
 	.venv/bin/python3 app/deploy_wallet.py $(ARGS)
 
 
-# The Telegram bot: one bot for every chain (MITFAH_API, MITFAH_USERNAME), each user picking the
-# network with /chain. A network that doesn't answer as its chain at startup isn't offered, so on
-# forks only the forks that are running are. Needs an up-to-date database (`make db`). Run exactly
-# ONE copy: Telegram lets one process poll a bot (a second gets "Conflict" errors), and every turn
-# bundles with the TELEGRAM_BUNDLER_n keys, whose nonces are counted per process.
+# The Telegram bot: one bot for every chain (MITFAH_API, MITFAH_USERNAME), answering read commands
+# (/balance, /protection, ...) for the network each user picks with /chain. It doesn't chat and
+# holds no key; the alerts come from the keeper and the API, through the same bot token, even while
+# it is stopped. A network that doesn't answer as its chain at startup isn't offered, so on forks
+# only the forks that are running are. Needs an up-to-date database (`make db`). Run exactly ONE
+# copy: Telegram lets one process poll a bot (a second gets "Conflict" errors).
 bot:
 	.venv/bin/python3 app/telebot.py
 
@@ -452,15 +455,16 @@ agent:
 	.venv/bin/python3 app/smart_wallet_agent.py
 
 # The keeper: pays recurring payments when they fall due, on every chain with the protocol deployed
-# (forks too, under APP_FORK_MODE=1). Signs with KEEPER_KEY, which only ever pays gas. Run exactly ONE
-# copy: its nonces are counted in this process. ARGS=--once makes one pass and exits.
+# (forks too, under APP_FORK_MODE=1), and sends the Telegram alerts: theft protection, refused
+# payments, agents spending outside Mitfah, and the daily wallet check at noon UTC. Signs with
+# KEEPER_KEY, which only ever pays gas. Run exactly ONE copy: its nonces are counted in this process.
+# ARGS=--once makes one pass and exits; ARGS="--once --daily-check" sends the daily check now.
 keeper:
 	.venv/bin/python3 app/keeper.py $(ARGS)
 
 # --workers 1 is not a default worth changing: tx_sender hands out bundler nonces from a cache
 # guarded by in-process locks, so a second worker process means a second nonce counter for the
-# same EOAs (API_BUNDLER_n) and transactions that silently replace each other. The Telegram bot is
-# safe beside it only because it bundles with different keys (TELEGRAM_BUNDLER_n). The CLI agent
+# same EOAs (API_BUNDLER_n) and transactions that silently replace each other. The CLI agent
 # (`make agent`) and `make agent-smoke` bundle with the API's keys, so don't run them beside the API.
 # --reload is for development.
 # --app-dir rather than `cd app`: the contract ABIs are read from ./out and the deploy records from

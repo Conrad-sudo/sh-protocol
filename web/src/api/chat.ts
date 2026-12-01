@@ -4,7 +4,7 @@ import type { ChatMessage, QuoteOffer } from './types'
 /** How many past messages to show. The server allows up to 200. */
 const HISTORY_LIMIT = 100
 
-/** The conversation on one network, oldest first. Shared with Telegram. */
+/** The conversation on one network, oldest first. */
 export async function fetchChatHistory(chainId: number) {
   const { messages } = await apiFetch<{ chain_id: number; messages: ChatMessage[] }>(
     `/api/chat/history?chain_id=${chainId}&limit=${HISTORY_LIMIT}`,

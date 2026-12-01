@@ -154,7 +154,7 @@ def test_telegram_chain_column():
 
 
 def test_feedback_table():
-    print("\n[6] migration 7 adds the table the bot's /feedback writes to")
+    print("\n[6] migration 7 adds the table the bot's old /feedback wrote to")
     _use_new_file()
     original = db.schema.MIGRATIONS
     db.schema.MIGRATIONS = original[:6]
@@ -173,12 +173,12 @@ def test_feedback_table():
           and {"user_id", "chain_id", "source", "text", "created_at"} <= _columns(conn, "app_feedback"))
     check("indexed by account and time", "idx_app_feedback_user_time" in
           {r[1] for r in conn.execute("PRAGMA index_list(app_feedback)")})
-    db.add_feedback(user_id, 8453, "telegram", "first")
+    conn.execute("INSERT INTO app_feedback (user_id, chain_id, source, text, created_at) VALUES (?, ?, ?, ?, ?)",
+                 (user_id, 8453, "telegram", "first", 1))
+    conn.commit()
     db.schema._migrate_app_feedback(conn)
     check("running it again changes nothing, and keeps what's there",
-          db.count_feedback_since(user_id, 0) == 1)
-    check("only an account's own feedback is counted, and only since when asked",
-          db.count_feedback_since(user_id + 1, 0) == 0 and db.count_feedback_since(user_id, 2**40) == 0)
+          conn.execute("SELECT COUNT(*) FROM app_feedback WHERE user_id = ?", (user_id,)).fetchone()[0] == 1)
 
 
 def test_passkeys():

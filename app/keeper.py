@@ -39,8 +39,15 @@ every change queued on a protected wallet, every no-wait withdrawal, freeze, rec
 change is recorded and told to the owner on Telegram, with a link to cancel or freeze. That alert is
 what makes the wait worth having: a thief's queued change only fails if someone notices it.
 GUARD_LOG_BLOCKS and GUARD_LOG_CHUNKS size the log searches to what the RPC allows.
+
+And once a day, at DAILY_CHECK_HOUR_UTC, it reads the wallet of every owner who linked Telegram and
+tells them what needs doing (wallet_alerts): their devices' approval running out, the spending limit
+nearly used up, a Uniswap position out of range. A fixed time of day rather than "every 24 hours
+from startup", so a restart neither repeats the warnings nor puts them off; a keeper that is down
+at that hour skips that day's. `--daily-check` runs it on this pass, whatever the time.
 """
 import argparse
+import datetime
 import logging
 import os
 import sys
@@ -58,6 +65,7 @@ import guard_watch  # noqa: E402
 import recurring  # noqa: E402
 import telegram_notify  # noqa: E402
 import tx_sender  # noqa: E402
+import wallet_alerts  # noqa: E402
 from bundler import _revert_data  # noqa: E402
 from contract_errors import describe_revert_data, name_revert  # noqa: E402
 from db import (  # noqa: E402
@@ -65,6 +73,7 @@ from db import (  # noqa: E402
     get_due_schedules,
     get_factory_address,
     get_schedules,
+    get_telegram_chats_on_chain,
     get_user_by_id,
     get_wallets_on_chain,
     init_db,
@@ -92,6 +101,9 @@ RETRY_DELAYS_SECS = (300, 600, 1_200, 2_400, 4_800, 9_600, 19_200, 21_600)
 GAS_BUFFER = 1.25
 # Below this many wei on a chain, every pass warns that the keeper is about to stop paying there.
 LOW_BALANCE_WEI = Web3.to_wei(0.005, "ether")
+# The hour of the day, in UTC, at which every linked owner hears what needs doing on their wallets
+# (daily_round).
+DAILY_CHECK_HOUR_UTC = 12
 
 
 def keeper_account() -> LocalAccount:
@@ -289,9 +301,55 @@ def run_once(chain_id: int, account: LocalAccount, sync: bool = False) -> dict[s
     return outcome
 
 
+# ── The daily check ─────────────────────────────────────────────────────────────
+
+
+def daily_check_due(last: float, now: float) -> bool:
+    """
+    Whether the day's check time (DAILY_CHECK_HOUR_UTC) came after `last` and by `now`: the first
+    pass at or after that hour runs it, and no other pass that day.
+
+    @param last  When the previous pass looked (Unix seconds); at startup, the start.
+    @param now   Unix seconds.
+    """
+    today = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc)
+    mark = today.replace(hour=DAILY_CHECK_HOUR_UTC, minute=0, second=0, microsecond=0).timestamp()
+    if mark > now:
+        mark -= 86_400
+    return last < mark <= now
+
+
+def daily_round(chain_id: int, now: int) -> int:
+    """
+    Tells every linked Telegram chat with a wallet on `chain_id` what needs doing on it
+    (wallet_alerts.warnings_for), one message per warning. Every chain, not just the one each user
+    has picked in the bot: a key running out on another network still needs renewing in time.
+
+    The list is read afresh each day, so a chat linked or a wallet set up since is included. One
+    wallet that can't be read, or one chat Telegram refuses (the user blocked the bot), doesn't stop
+    the others.
+
+    @return  How many warnings went out.
+    """
+    network = network_name(chain_id)
+    sent = 0
+    for user_id, chat_id in get_telegram_chats_on_chain(chain_id):
+        try:
+            texts = wallet_alerts.warnings_for(user_id, chain_id, network, now)
+        except Exception as exc:  # noqa: BLE001 -- one wallet must not stop the others
+            log.warning("chain %s: could not check the wallet of user %s: %s", chain_id, user_id, redact(exc))
+            continue
+        for text in texts:
+            if telegram_notify.send(chat_id, chain_id, text):
+                sent += 1
+    return sent
+
+
 def main():
     parser = argparse.ArgumentParser(description="Pays recurring payments when they fall due.")
     parser.add_argument("--once", action="store_true", help="one pass over every chain, then exit")
+    parser.add_argument("--daily-check", action="store_true",
+                        help="send the daily wallet warnings on the first pass, whatever the time")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -304,7 +362,13 @@ def main():
     # Why each chain was last skipped, so a chain that stays down (a fork not running) is reported
     # once, not every pass.
     skipped: dict[int, str] = {}
+    # When the last pass looked at the clock for the daily check; None makes the first pass run it
+    # (--daily-check). Otherwise from startup: a start after the hour waits for tomorrow's.
+    last_look = None if args.daily_check else time.time()
     while True:
+        now = time.time()
+        daily = last_look is None or daily_check_due(last_look, now)
+        last_look = now
         for chain_id in served_chains():
             sync = time.monotonic() - last_sync.get(chain_id, float("-inf")) >= SYNC_SECS
             try:
@@ -322,6 +386,11 @@ def main():
                 last_sync[chain_id] = time.monotonic()
             if any(outcome[k] for k in ("paid", "refused", "error")):
                 log.info("chain %s: %s", chain_id, outcome)
+            if daily:
+                try:
+                    log.info("chain %s: daily check, %s warnings sent", chain_id, daily_round(chain_id, int(now)))
+                except Exception as exc:  # noqa: BLE001 -- the payments are done; tomorrow's round runs as usual
+                    log.warning("chain %s: the daily check failed: %s", chain_id, redact(exc))
         if args.once:
             return
         time.sleep(POLL_SECS)

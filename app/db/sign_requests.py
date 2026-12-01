@@ -2,8 +2,12 @@
 Quotes offered for a passkey's approval, frozen at offer time (see schema._migrate_passkeys).
 
 Every state change here is a single conditional UPDATE, so two requests racing for one row -- a
-double tap, two devices, the bot and the API -- can never both win: the second finds the row no
+double tap, two devices, two processes -- can never both win: the second finds the row no
 longer in the state it needs and changes nothing.
+
+The telegram_chat_id and telegram_message_id columns are from when the bot offered quotes on cards
+of its own (2026-10-26 to 2026-11-30). Nothing writes them any more; they stay because SQLite drops
+a column only by rebuilding the table, and they cost nothing empty.
 """
 import time
 
@@ -25,22 +29,21 @@ def open_sign_request(
     quote: str,
     expires_at: int,
     token_hash: str | None = None,
-    telegram_chat_id: int | None = None,
 ) -> dict:
     """
     The sign request for a quote: made the first time the quote is offered, the same row after.
 
     @param quote       The frozen quote, as JSON (signing.freeze).
     @param expires_at  The quote's own expiry, in Unix seconds.
-    @param token_hash  SHA-256 of a Telegram link's token, or None for the web chat. A row that
+    @param token_hash  SHA-256 of an AI app's link token, or None for the web chat. A row that
                        already exists keeps its own; see set_sign_request_token.
     @return            The row.
     """
     db = get_db()
     db.execute(
-        "INSERT OR IGNORE INTO sign_requests (quote_id, user_id, chain_id, origin, token_hash, telegram_chat_id, "
-        "quote, created_at, expires_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (quote_id, user_id, chain_id, origin, token_hash, telegram_chat_id, quote, int(time.time()), expires_at, OPEN),
+        "INSERT OR IGNORE INTO sign_requests (quote_id, user_id, chain_id, origin, token_hash, "
+        "quote, created_at, expires_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (quote_id, user_id, chain_id, origin, token_hash, quote, int(time.time()), expires_at, OPEN),
     )
     db.commit()
     return get_sign_request_by_quote(user_id, chain_id, quote_id)
@@ -48,8 +51,8 @@ def open_sign_request(
 
 def set_sign_request_token(request_id: int, token_hash: str) -> bool:
     """
-    Gives an open request a new Telegram link token, so the old link dies: a card shown again
-    carries a fresh one. False if the request is no longer open.
+    Gives an open request a new link token, so any older link dies. False if the request is no
+    longer open.
     """
     db = get_db()
     cur = db.execute(
@@ -57,16 +60,6 @@ def set_sign_request_token(request_id: int, token_hash: str) -> bool:
     )
     db.commit()
     return cur.rowcount == 1
-
-
-def set_sign_request_message(request_id: int, chat_id: int, message_id: int):
-    """Records the Telegram message carrying the request's buttons, so they can be taken off later."""
-    db = get_db()
-    db.execute(
-        "UPDATE sign_requests SET telegram_chat_id = ?, telegram_message_id = ? WHERE id = ?",
-        (chat_id, message_id, request_id),
-    )
-    db.commit()
 
 
 def get_sign_request(request_id: int) -> dict | None:

@@ -43,8 +43,7 @@ export function ChatHistoryCard() {
       <div className="mf-settings-row">
         <div className="mf-settings-row-label">
           <Explained level="label" title="Conversations with Mitfah">
-            Kept per network and cleared after each transaction. Deleting includes Telegram; your transaction history
-            stays.
+            Kept per network and cleared after each transaction. Deleting them keeps your transaction history.
           </Explained>
         </div>
         <div className="mf-settings-row-action">
@@ -62,8 +61,8 @@ export function ChatHistoryCard() {
         onClose={() => setOpen(false)}
       >
         <Text>
-          Mitfah forgets your conversations on every network, Telegram included. This can't be undone. Your wallets,
-          contacts, limits and history stay.
+          Mitfah forgets your conversations on every network. This can't be undone. Your wallets, contacts, limits and
+          history stay.
         </Text>
       </ConfirmModal>
     </GlassPanel>

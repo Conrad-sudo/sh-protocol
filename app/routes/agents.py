@@ -26,7 +26,6 @@ import agents
 import guard_watch
 import quotes
 import signing
-import telegram_notify
 from agent_context import AgentContext
 from auth import get_current_user
 from chat_limits import CHAT_RATE_LIMIT
@@ -86,10 +85,6 @@ class AgentStopRequest(BaseModel):
 
     chain_id: int
     agent: str
-
-
-# Told in Telegram when a stop voids a card waiting there (one card per network).
-STOP_REPLACED = "Cancelled: you're stopping a trading agent with your passkey in Controls. Nothing was sent."
 
 
 class AgentRenameRequest(BaseModel):
@@ -338,8 +333,6 @@ def stop_agent(request: Request, req: AgentStopRequest, user_id: int = Depends(g
             if refused is not None:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, refused)
             raise HTTPException(status.HTTP_409_CONFLICT, signing.EXPIRED)
-    for replaced in offered.superseded:
-        telegram_notify.tell(replaced, STOP_REPLACED)
     return {"quote": _quote_card(offered.pending), "replaced": len(offered.superseded)}
 
 

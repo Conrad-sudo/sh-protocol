@@ -13,7 +13,7 @@ app/
 ├── contracts.py           ← Contract loading with per-user_id caching; ERC-7579 calldata/nonce helpers
 ├── toolkits.py            ← Per-user_id toolkits (cached): langchain-erc20, the chain's exchange (Uniswap V3 or PancakeSwap V2), langchain-erc8004
 ├── langchain_uniswap_v3/  ← In-repo Uniswap V3 toolkit: swaps through SwapRouter02, positions through the position manager; no app imports
-├── positions.py           ← The wallet's Uniswap V3 positions, read one way for the dashboard, the agent and the Telegram bot
+├── positions.py           ← The wallet's Uniswap V3 positions, read one way for the dashboard, the agent, the bot and the daily alert
 ├── userop.py              ← UserOp calldata, the passkey op's nonce (with its own deadline), the wallet's passkeys read back
 ├── bundler.py             ← The app's own ERC-4337 bundler, on every network — single + batch
 ├── parallel.py            ← Runs independent chain reads at the same time (two pools: reads, tasks)
@@ -22,7 +22,8 @@ app/
 ├── contract_errors.py     ← Names contract reverts (custom errors incl. SHOracle's, Error(string)) for the API and the agent
 ├── passkey.py             ← Passkeys: the rp id and origins, COSE keys, packing an approval as the wallet reads it, a soft passkey for tests
 ├── signing.py             ← A quote's sign request: offered on a card, its op built, the passkey's approval checked, claimed once
-├── telegram_notify.py     ← The API's few words to Telegram: an approval's outcome posted to the chat, the card's buttons taken off
+├── telegram_notify.py     ← Alerts to a linked Telegram chat, sent by the keeper and the API through the Bot API
+├── wallet_alerts.py       ← The daily wallet warnings (devices, limit, positions out of range): what they say and what they read
 ├── deploy_wallet.py       ← CLI harness: deploys a wallet approving the harness's soft passkey
 ├── quotes.py              ← Pending transactions: priced, unsigned, awaiting the user's passkey
 ├── tx_history.py          ← The History tab's record: every transaction on the wallet, Mitfah's and outside it, kept apart from the chat
@@ -49,10 +50,10 @@ app/
 ├── mcp_auth.py            ← How AI apps sign in: codes with PKCE, access and refresh tokens, rotation, revocation
 ├── mcp_clients.py         ← The known list: which AI apps may connect, and the only addresses their codes may go to
 ├── redact.py              ← Masks API keys in HTTP errors, the model's tool results and the logs
-├── chat_limits.py         ← How often an account may message the assistant (web and Telegram), and Telegram's turn gate
-├── telebot.py             ← Telegram front end: one bot for every chain, the network picked with /chain, read and action commands, quote cards (a passkey link and Cancel)
+├── chat_limits.py         ← How often an account may message the assistant, and how many quote-card taps run at once
+├── telebot.py             ← The Telegram bot: read-only commands, one bot for every chain, the network picked with /chain; no chat, no key
 ├── telegram_bots.py       ← The bot's token and username, from .env, and the chains it serves
-├── telegram_format.py     ← The agent's Markdown as Telegram HTML, under the web app's rules
+├── telegram_format.py     ← Alerts and replies as Telegram HTML, headed by the network, split to fit
 ├── agent_card.json        ← ERC-8004/v1 agent card (hosted publicly, referenced by tokenURI)
 ├── abi.py                 ← ABIs for EntryPoint, ERC20, the ERC-8004 registry, and mocks
 └── tests/
@@ -66,16 +67,17 @@ app/
     ├── check_explorers_live.py ← The same against the real services, read-only, with .env's keys (make explorers-live)
     ├── test_speed.py      ← Chain id asked once, parallel reads, the quote's wallet checks (balance and fee headroom too) and what it shows the model, local userOpHash (make speed-test)
     ├── test_bundler.py    ← The L1 data charge in preVerificationGas (Base's fee, Arbitrum's gas, none on forks), tx_sender's waits, and how lanes bundle ops; fake nodes (make bundler-test)
-    ├── test_telebot.py    ← The Telegram bot: /chain and its checks, a quote stays with its network, private chats only, rationing, formatting, daily check, the commands, the quote card (its passkey link and Cancel), a typed yes (make telebot-test)
+    ├── test_telebot.py    ← The Telegram bot: /chain and its checks, private chats only, replies split to fit, the read commands and /protection, typed text pointed at the web app, no agent and no sending (make telebot-test)
+    ├── test_wallet_alerts.py ← The daily wallet warnings and the keeper's daily round (make wallet-alerts-test)
     ├── load_test.py       ← How many chat turns one API process carries at once, and its CPU per turn; a DeepSeek stand-in, no chain (make load-test)
-    ├── test_chat_limits.py ← The chat's rationing: the limits, one running and one waiting, one notice per kind of refusal, the web route on the same limit (make chat-limits-test)
+    ├── test_chat_limits.py ← The chat's rationing: slowapi applies CHAT_RATE_LIMIT to POST /api/chat, and an AI app's quotes count toward it (make chat-limits-test)
     ├── test_redact.py     ← API keys kept out of HTTP errors, tool results and logs (make redact-test)
     ├── test_migrations.py ← The numbered database migrations (make migrations-test)
     ├── test_uniswap_v3.py ← The V3 toolkit: tick math vs Solidity, addresses vs Constants.s.sol, every plan's calls; stand-in chain (make uniswap-v3-test)
     ├── test_positions.py  ← The positions reader: spam and empty positions hidden, native coin named, base first, never raises (make positions-test)
     ├── test_position_tools.py ← The agent's V3 liquidity tools, their refusals, and the per-chain liquidity-tool filter (make position-tools-test)
     ├── test_ens_names.py  ← ENS lookups, and CCIP-Read kept off our own network (make ens-test)
-    ├── test_passkeys.py   ← Approvals packed as the wallet reads them (the contract's own known-answer vector), the op deadline nonce, making/managing passkeys, a Telegram link (make passkeys-test)
+    ├── test_passkeys.py   ← Approvals packed as the wallet reads them (the contract's own known-answer vector), the op deadline nonce, making/managing passkeys, an AI app's link (make passkeys-test)
     ├── test_mcp.py        ← AI apps' sign-in (known list, Allow page, codes, tokens, refresh reuse, revocation), /mcp, connected apps, passkey sign-in, personal access tokens (make mcp-test)
     ├── test_mcp_fork.py   ← AI apps end to end against the RUNNING API and a fork: OAuth, reads, quote, link approved by a soft passkey, confirmed; a personal token; a trading agent; a passkey stopping one (make mcp-e2e)
     ├── test_chat_memory.py ← The conversation store: a turn saved once as it ends, many at once on their own threads, two processes on one file (make chat-memory-test)
@@ -103,7 +105,7 @@ app/
 ## Module Dependency Flow
 
 ```
-telebot.py ──────────► smart_wallet_agent.py ──► tools/ ──► contracts.py ──► network_config.py ──► db/
+api.py, CLI ─────────► smart_wallet_agent.py ──► tools/ ──► contracts.py ──► network_config.py ──► db/
                                                   tools/ ──► toolkits.py ──► contracts.py
                                                   tools/ ──► quotes.py  ───► bundler.py
                                                   tools/ ──► bundler.py ───► userop.py
@@ -111,9 +113,10 @@ telebot.py ──────────► smart_wallet_agent.py ──► too
                                                   tools/ ──► db/
 api.py ──► routes/ ──► smart_wallet_agent.py, contracts.py, userop.py, tx_history.py, db/
            routes/sign.py ──► signing.py ──► bundler.py, passkey.py, db/
-                         └──► telegram_notify.py
+telebot.py ──► routes.wallet, routes.guard, wallet_alerts.py (reads only) ──► db/
 deploy_wallet.py ──────────────────────────────────────────────────────────────────────────────► db/
 keeper.py ──► guard_watch.py ──► owner_guard.py, tx_history.py, db/
+keeper.py, agent_trades.py ──► telegram_notify.py (alerts)    keeper.py ──► wallet_alerts.py (daily check)
 api.py ──► routes/guard.py, routes/owner_tx.py ──► owner_guard.py, guard_watch.py
 
 Inside the packages the imports run one way too. tools/: common ← checks ← quoting ← transfers,
@@ -185,7 +188,7 @@ The data persistence layer. All SQLite reads and writes go through this package.
 
 > Before 2026-09-10 the key was `chat_id` and *was* the Telegram chat id. `db._migrate_chat_id_to_user_id` mints a `users` row per legacy chat id, remaps every table, and rewrites the LangGraph `thread_id`s. It runs from `init_db`, after `_migrate_add_chain_id` — that order matters, since the older migration still reads `chat_id` columns.
 
-**One wallet per chain, per user.** The protocol is deployed on several chains and a user runs a `SessionHandler` on each. So `session_handlers` is keyed by `(user_id, chain_id)`, and `user_network` holds the chain the user last deployed on — the chain the CLI harness acts on, since it names no network per message. A web chat turn does name one (the network picked on the page), and so does a Telegram turn (the network the user picked with `/chain`, kept apart in `users.telegram_chain_id` so choosing one in Telegram never moves `user_network`); `db.acting_network` makes every tool of that turn act on it instead. Before 2026-09-28 the web chat followed `user_network` too, so on the BNB Smart Chain page the agent answered from whichever wallet was deployed last, and until 2026-10-07 so did Telegram. Deploying on one chain never disturbs another. Two consequences worth knowing:
+**One wallet per chain, per user.** The protocol is deployed on several chains and a user runs a `SessionHandler` on each. So `session_handlers` is keyed by `(user_id, chain_id)`, and `user_network` holds the chain the user last deployed on — the chain the CLI harness acts on, since it names no network per message. A web chat turn does name one (the network picked on the page), and so does a Telegram read command (the network the user picked with `/chain`, kept apart in `users.telegram_chain_id` so choosing one in Telegram never moves `user_network`); `db.acting_network` makes every tool or read of that turn act on it instead. Before 2026-09-28 the web chat followed `user_network` too, so on the BNB Smart Chain page the agent answered from whichever wallet was deployed last, and until 2026-10-07 so did Telegram. Deploying on one chain never disturbs another. Two consequences worth knowing:
 
 - **Every contract cache in `contracts.py` is keyed `(user_id, chain_id)`.** Keyed by `user_id` alone, switching a user's network would hand back the previous chain's wallet, EntryPoint and module bound to the new chain's RPC.
 - **A passkey is approved per chain**, by that chain's wallet: the same device's passkey is one row in `passkeys`, but each wallet approves it (or not) in a transaction of its own, so revoking it on one chain leaves the others alone. Which wallets approve a passkey, and until when, is read from each wallet (`getSessions`) and kept nowhere here.
@@ -222,8 +225,9 @@ CREATE TABLE passkeys (key_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, creden
 -- Registration challenges: single use, five minutes, in the database so a --reload loses nothing.
 CREATE TABLE passkey_challenges (challenge TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 -- A quote offered on a card, frozen until a passkey approves it (signing.py). Persisted because the
--- Telegram bot raises the quote and the API, where the approval page posts, sends it. token_hash is
--- the SHA-256 of a Telegram card's link token (NULL on the web); sign_id/op/challenge are the
+-- process that raises a quote (the CLI agent, say) need not be the API, where every approval posts.
+-- token_hash is the SHA-256 of an AI app's link token (NULL on the web); telegram_chat_id and
+-- telegram_message_id are from the bot's cards (until 2026-11-30), unused now; sign_id/op/challenge are the
 -- latest /api/sign/start's build. status: open, sending (claimed), sent, failed, cancelled; one past
 -- expires_at (the quote's) counts as expired whatever it says.
 CREATE TABLE sign_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, quote_id TEXT NOT NULL, user_id INTEGER NOT NULL,
@@ -352,20 +356,20 @@ class SoftPasskey                    # a passkey in software: for the bundler's 
 
 ## `signing.py` — approving a quote
 
-One flow for the web chat's card, the dashboard and the page a Telegram card links to (`/c/<token>`):
+One flow for the web chat's card, the dashboard and the page an AI app's quote links to (`/c/<token>`):
 
-1. **offer** — a turn's one quote is put on a card (`signing.offer`) and gets a **sign request**: the quote frozen in the database (`sign_requests`), because the Telegram bot raises the quote and the API, where the approval page posts, sends it. A Telegram card also gets a link token (`secrets.token_urlsafe(24)`), stored only as its SHA-256; showing the card again issues a new one and the old link dies.
+1. **offer** — a turn's one quote is put on a card (`signing.offer`) and gets a **sign request**: the quote frozen in the database (`sign_requests`), because the process that raised the quote (the CLI agent, say) need not be the API, where every approval posts. An AI app's quote also gets a link token (`secrets.token_urlsafe(24)`), stored only as its SHA-256; offering it again issues a new one and the old link dies. (Telegram's quote cards did the same until 2026-11-30.)
 2. **start** (`POST /api/sign/start`) — the final op is built *now* (`bundler.finalize_user_op`): the quote's calldata and gas limits unchanged, fees fresh, preVerificationGas sized for the largest signature a browser sends, and a fresh nonce key carrying the op's **own deadline** — the request's expiry plus `userop.OP_DEADLINE_GRACE_SECS` (every fee bump of a send, and a minute). Its userOpHash is the WebAuthn challenge. Each start replaces the last build under a new `sign_id`. Only the account's passkeys that the wallet approves now (with 60 s to spare) may answer.
 3. **approve** (`POST /api/sign/finish`) — py_webauthn checks the assertion against the build's challenge, this site, a passkey of the request's own account, its counter and user verification; it is packed (`passkey.contract_signature`), checked as the contract will check it, refused if longer than the PVG was sized for, and the request is **claimed** — one conditional UPDATE, so two approvals racing send once. `smart_wallet_agent.confirm_signed` then sends it (`tools.sending.submit_signed`).
 4. **cancel** — either side drops a request that is still open.
 
-A request can only be made from a quote the code wrote (a `PendingTransaction`), never from anything the model or the browser says, and each expires with its quote. A typed "yes" while a card waits (`signing.is_yes`: "yes", "ok", "send it" and the like, nothing more) gets `YES_REPLY` and the card again, with no model call — in the web chat and in Telegram.
+A request can only be made from a quote the code wrote (a `PendingTransaction`), never from anything the model or the browser says, and each expires with its quote. A typed "yes" while a card waits (`signing.is_yes`: "yes", "ok", "send it" and the like, nothing more) gets `YES_REPLY` and the card again, with no model call.
 
-**Where the `/c/<token>` page opens** (`web/src/confirm/browser.ts`, 2026-10-26). Telegram's own browser can't use passkeys on either phone. On an iPhone it is a web view inside the app, and iOS refuses passkeys there for any site but the app's own. On Android it is a WebView that never turns WebAuthn on. So the page asks nothing in it. It sees `TelegramWebviewProxy`, which Telegram adds on both systems (its iPhone user agent copies Safari's), and reopens its own address in the phone's browser. On an iPhone that is `x-safari-<address>`, which Telegram hands to iOS with no tap and iOS opens in Safari. On Android it is `intent://<host><path>#Intent;scheme=https;end`, which Telegram hands to Android and which opens the default browser, since it names no app. Once the other browser is in front, the page calls `window.close()`, which closes Telegram's. The browser then starts the confirmation and opens the passkey prompt with no tap. Once the payment is sent or turned down on a phone, the tab closes when Telegram is back in front. An iPhone also goes to `tg://resolve?domain=<bot>` after 1.5 s (iOS asks "Open in Telegram?"). Chrome won't open an app from a timer, so on Android the way back is Back or the Back to Telegram link. If the other browser hasn't opened within 3 s, the page says how to open it from Telegram's menu.
+**Where the `/c/<token>` page opens** (`web/src/confirm/browser.ts`, 2026-10-26). A link can still be opened inside Telegram (and the theft-protection alerts' `/guard` links are), and Telegram's own browser can't use passkeys on either phone. On an iPhone it is a web view inside the app, and iOS refuses passkeys there for any site but the app's own. On Android it is a WebView that never turns WebAuthn on. So the page asks nothing in it. It sees `TelegramWebviewProxy`, which Telegram adds on both systems (its iPhone user agent copies Safari's), and reopens its own address in the phone's browser. On an iPhone that is `x-safari-<address>`, which Telegram hands to iOS with no tap and iOS opens in Safari. On Android it is `intent://<host><path>#Intent;scheme=https;end`, which Telegram hands to Android and which opens the default browser, since it names no app. Once the other browser is in front, the page calls `window.close()`, which closes Telegram's. The browser then starts the confirmation and opens the passkey prompt with no tap. Once the payment is sent or turned down on a phone, the tab closes when the user goes back to the app they came from; the page says to go back there. (Until 2026-11-30 it also went back to Telegram by itself, for the bot's cards.) If the other browser hasn't opened within 3 s, the page says how to open it from Telegram's menu.
 
 ## `telegram_notify.py`
 
-The API's few words to Telegram. A Telegram card is approved on the web page its link opens, which posts to the API, so the API tells the chat itself through the Bot API (`sendMessage`, `editMessageReplyMarkup`) with the bot's own token: the card's buttons come off, the outcome is posted, then how it landed. Best effort, on a daemon thread: a Telegram outage never holds up the approval page or makes a sent transaction look failed. Failures are logged by their type only, since the method URL carries the token.
+Alerts to a user's linked Telegram chat, from the processes that aren't the bot: the keeper's (theft protection, recurring payments, agents spending outside Mitfah, the daily wallet check) and the API's (each trade an agent makes, `tell_user`). They post through the Bot API (`sendMessage`) with the bot's own token, so an alert goes out while `make bot` is stopped. Best effort: a Telegram outage never holds up what the alert is about. Failures are logged by their type only, since the method URL carries the token. See [Section 4](#section-4--telegram-alerts-and-read-only-commands).
 
 ---
 
@@ -466,7 +470,7 @@ Every transaction the app signs with one of *its own* EOAs goes out through here
 
 Two problems it exists to solve, both invisible on a single-user Anvil run:
 
-- **Nonce races.** `telebot.py` runs each chat turn on a thread of its own pool (and its wallet reads on `asyncio.to_thread`), but a handful of shared keys sign for everyone — each process's pool of bundler EOAs, one deployer per chain. Reading the nonce per-thread hands the same value to two threads, and the second transaction is dropped or replaces the first. `send_tx()` allocates from a cached `(chain_name, address) → nonce` counter under that key's own lock, spanning allocate → sign → broadcast (one lock per key, so a slow broadcast from one bundler key never holds up another's). The counter is seeded from `pending` (not `latest`, which does not count the mempool) and advanced locally; any failure clears it so the next caller re-seeds, which also self-heals a counter left stale by an out-of-band transaction. The lock covers **one process**: that is why the API and the Telegram bot bundle with different keys (`API_BUNDLER_n`, `TELEGRAM_BUNDLER_n`) — sharing one, each process would keep its own counter and hand out the same nonces.
+- **Nonce races.** The API runs each chat turn and each approval on a thread of its own, but a handful of shared keys sign for everyone — the API's pool of bundler EOAs, the keeper's key, one deployer per chain. Reading the nonce per-thread hands the same value to two threads, and the second transaction is dropped or replaces the first. `send_tx()` allocates from a cached `(chain_name, address) → nonce` counter under that key's own lock, spanning allocate → sign → broadcast (one lock per key, so a slow broadcast from one bundler key never holds up another's). The counter is seeded from `pending` (not `latest`, which does not count the mempool) and advanced locally; any failure clears it so the next caller re-seeds, which also self-heals a counter left stale by an out-of-band transaction. The lock covers **one process**: that is why no two processes send with one key — the API has `API_BUNDLER_n`, the keeper `KEEPER_KEY`, and the CLI agent, which borrows the API's keys, must not run beside it. Sharing one, each process would keep its own counter and hand out the same nonces. (The Telegram bot had `TELEGRAM_BUNDLER_n` until 2026-11-30; it sends nothing now.)
 - **Stuck transactions.** A fee cap the base fee has since overtaken will never be mined, so an unbounded `wait_for_transaction_receipt` hangs the waiting thread permanently. `confirm()` gives each attempt `ATTEMPT_TIMEOUT_SECS`, then replaces the transaction at its own nonce with both fee fields bumped past the node's price floor, up to `MAX_FEE_BUMPS` times, and raises `TimeoutError` rather than hanging. The replacement cap is floored against the *current* base fee, not just scaled from the stale one. All broadcast hashes are polled, every `RECEIPT_POLL_INTERVAL_SECS` (0.5 s — the user is waiting on it), since a replacement races the transaction it replaces and either may win.
 
 Only the outer transaction is ever re-signed; an ERC-4337 UserOp in its calldata is untouched and its session-key signature stays valid, because the EntryPoint prices reimbursement purely from the UserOp's own gas fields.
@@ -513,7 +517,7 @@ the signed estimate, the block number and the bundler's balance at once. The op'
 (chain, EntryPoint) against `getUserOpHash`, and asks the EntryPoint every time after if they ever
 disagree. (Signing used to ask for the same hash twice.)
 
-**Which key signs.** Chosen by the *process*, not the chain: each process has a **pool** of keys, numbered from 1 in `.env` — the API's `API_BUNDLER_1`, `API_BUNDLER_2`, … (the default), and `TELEGRAM_BUNDLER_1`, `_2`, … that `telebot.py` switches to at startup (`bundler.bundler_keys` reads them up to the first number not set). `tx_sender`'s nonce lock only coordinates threads within one process, so two processes sharing a key would hand out the same nonces. Anything else that runs the agent in its own process (`make agent`, `make agent-smoke`) uses the API's keys and must not run beside the API. `API_BUNDLER_1` is also the deployer and protocol owner on every fork and on live Sepolia (`SEPOLIA_ACCOUNT` is its address). Every key must be a plain EOA with no code on every chain it bundles for — the EntryPoint's bare ETH send to the beneficiary reverts AA91 against code — which is why the well-known Anvil keys are never used. `make fund` tops every key up on a local node; on a live chain the operator funds them, all of them.
+**Which key signs.** The API's **pool** of keys, numbered from 1 in `.env` — `API_BUNDLER_1`, `API_BUNDLER_2`, … (`bundler.bundler_keys` reads them up to the first number not set). `tx_sender`'s nonce lock only coordinates threads within one process, so two processes sharing a key would hand out the same nonces. Anything else that runs the agent in its own process (`make agent`, `make agent-smoke`) uses the API's keys and must not run beside the API. `API_BUNDLER_1` is also the deployer and protocol owner on every fork and on live Sepolia (`SEPOLIA_ACCOUNT` is its address). Every key must be a plain EOA with no code on every chain it bundles for — the EntryPoint's bare ETH send to the beneficiary reverts AA91 against code — which is why the well-known Anvil keys are never used. `make fund` tops every key up on a local node; on a live chain the operator funds them, all of them.
 
 **Which key of the pool (`bundler.pick_bundler`, 2026-10-20).** An approved op picks its key just before its last check and holds it until the op is on the wire (`tools.sending.submit_signed`). A wallet with an op still held against a key goes with that key again, so its ops land in order and the lane's one-op-per-wallet rule keeps them in separate bundles. Any other op goes to the key with the fewest ops held — picked, queued, or in a bundle not landed yet (`Lane.load`) — on a tie the first. Counting from the pick, not from the queue, is what spreads Confirms tapped together across the keys (120 at once go 40/40/40) instead of sending them all to whichever key was idle; counting until the bundle lands is what sends new ops round a key whose transaction is stuck. A quote is simulated from `API_BUNDLER_1` and checks its balance (`resolve_bundler`), since which key sends isn't known yet.
 
@@ -588,8 +592,8 @@ What does the work:
   is sent at most once.
 
 A quote also belongs to one chain and one account: its sign request is filed under both, and the
-approval page acts on the request's own — never on anything the browser says. In Telegram, where one
-chat serves every network, a card raised on Base can't be approved as a Sepolia one.
+approval page acts on the request's own — never on anything the browser says. A card raised on Base
+can't be approved as a Sepolia one.
 
 **Offering.** A turn that raised exactly one quote offers it on a card (`signing.offer`, which calls
 `quotes.offer`); with several, the user says which in words and the model calls `confirm_transaction`
@@ -604,7 +608,7 @@ approval to one transaction. See THREAT_MODEL §4.2.
 
 The store is in memory and per process, deliberately: a quote raised but never offered dies with the
 process that raised it. An offered quote is also frozen in the database (`sign_requests`), because
-the Telegram bot raises quotes in its own process while their approval page posts to the API; the
+the CLI agent raises quotes in its own process while every approval posts to the API; the
 store asks the database which of its quotes the other process has dealt with (`_forget_closed`)
 before saying one is still waiting.
 
@@ -831,7 +835,7 @@ On Ethereum, Sepolia, Arbitrum and Base a deposit is a **position**: an NFT the 
 
 ## `positions.py`
 
-The wallet's Uniswap V3 positions, read one way for everyone who shows them: the dashboard (`GET /api/wallet/{chain_id}`'s `positions`), the assistant's `get_positions` and the Telegram bot's daily check.
+The wallet's Uniswap V3 positions, read one way for everyone who shows them: the dashboard (`GET /api/wallet/{chain_id}`'s `positions`), the assistant's `get_positions`, the bot's `/positions` and the keeper's daily check (`wallet_alerts`).
 
 ```python
 read_positions(user_id, chain_id=None, *, strict=False) -> list[dict]   # blocking; chain_id=None is the user's current chain
@@ -844,7 +848,7 @@ Each row is `{id, pair ("eth/usdc"), base, quote, fee_pct, min_price, max_price 
 - **Only positions worth showing.** It is built on the V3 toolkit's `get_positions`, filtered to the tokens the user knows on that chain — the listed ones and the ones they added, the rule the History tab hides unknown tokens by — because anyone can mint a position to any address, out of tokens of their choosing. A position that holds nothing and has earned nothing is left out too. At most `POSITIONS_LIMIT` (20); the toolkit counts only positions that pass the filter, so ones someone else sent can't crowd the real ones out.
 - **A 30-second cache** (`CACHE_TTL_SECS`) per chain and wallet, per process, since each position costs three to five RPC calls: the dashboard polls every 60 s, and a burst of reads shares one. A read filtered by a different token set (the user added a token) isn't reused, and an approved send calls `forget` once it lands (`tools.sending.settle_quoted`), so the assistant's own deposit or withdrawal shows at once; an epoch counter stops a read already under way from storing what the wallet held before it.
 - **Never raises.** A failed read is logged with URLs and keys masked and shows as no positions: the dashboard and the daily check have other things to show. `strict=True` (the assistant) raises `PositionsReadError`, whose message is safe to show, instead.
-- **Another chain** than the user's current one is read with that chain as the acting network, as the Telegram bot does.
+- **Another chain** than the user's current one is read with that chain as the acting network, as the bot and the daily check do.
 
 ---
 
@@ -1091,11 +1095,10 @@ tools are marked not read-only, so apps ask the user before calling one.
 - **A turn of its own.** A quote holds the account's one turn (`routes.chat._chat_turn`: refused, not
   queued, while the web chat answers the account), gets a fresh id (`_next_turn_id`), and counts toward
   the account's message limits (`QUOTE_LIMITS`, `CHAT_RATE_LIMIT` parsed: 20 a minute, 1,000 a day),
-  counted apart from the web chat's and the bot's.
+  counted apart from the web chat's.
 - **The offer.** Whatever quote the turn raised is offered as the web chat's is (`signing.offer`), with
-  origin `mcp`, which gets a link token as Telegram's cards do. The offer voids every other card waiting
-  on that network, in the web chat or Telegram (one card per network, the 2026-10-22 double-pay fix);
-  a voided Telegram card loses its buttons and its chat is told which app replaced it. A turn that raised
+  origin `mcp`, which gets a link token. The offer voids every other card waiting on that network, in
+  the web chat or another app's (one card per network, the 2026-10-22 double-pay fix). A turn that raised
   no quote answers in the tool's own words; a stray quote is dropped.
 - **The result** is written from the quote, never from the tool's chat text: `status`, `quote_id`,
   `network`, `action`, `fees`, `slippage`, `counts_toward_limit`, `expires_in_minutes`, `approve_url`
@@ -1108,9 +1111,9 @@ tools are marked not read-only, so apps ask the user before calling one.
   answer only for quotes an AI app raised on this account.
 - **Not in the conversation.** Approving or cancelling an app's quote isn't written into the web chat's
   conversation (`smart_wallet_agent._in_conversation`): the assistant never made that quote.
-- **The approval page** (`web/src/confirm/`) is the same one Telegram's cards open. `POST /api/sign/start`
-  now names the request's `origin` in its summary, so for an app's quote the page says to go back to "the
-  app you came from" rather than to Telegram (and says that when it can't tell). On a phone, once a
+- **The approval page** (`web/src/confirm/`) is the one Telegram's cards opened until 2026-11-30. `POST
+  /api/sign/start` names the request's `origin` in its summary; the page says to go back to "the app you
+  came from". On a phone, once a
   tapped prompt gives no signature, it also offers the phone's own browser (`x-safari-` / `intent://`)
   and a Copy link button (`OpenElsewhere`): other apps' browsers may refuse passkeys as Telegram's does,
   with no sign to spot them by.
@@ -1227,7 +1230,7 @@ same checks and pricing as the assistant's quotes) and puts it on a card of its 
 `signing.offer_alone` with origin `controls`. Unlike `signing.offer`, it isn't marked offered, so the web
 chat never shows it as its card nor answers a typed "yes" with it, and `smart_wallet_agent._in_conversation`
 keeps its tap out of the conversation; like `offer`, it voids every other quote waiting on that network
-(one card per network; a Telegram one is told why). The page approves it as a chat card: `POST
+(one card per network). The page approves it as a chat card: `POST
 /api/sign/start` and `/finish` naming {chain_id, quote_id}, signed in, no link. History source `controls`.
 Refused first (400) for an address that isn't one of the wallet's agents, and when the wallet's contract
 allowlist is on without the module (a passkey op can't reach it then); refused by the quote's own checks
@@ -1372,7 +1375,7 @@ def init_agent():
 
 **Prompt caching needs no setup.** DeepSeek caches by itself: whatever a request shares with the start of a recent one is read from the cache, at a fraction of the normal input price. The tools and the prompt (~20k tokens since the 2026-10-02 tool review, ~30k before; the same for every user whose chain trades on the same exchange, since `ChainLiquidityTools` picks the liquidity tools) open every request, so every conversation — a new user's, or one started afresh after a transaction — reads them from the cache, and a running conversation also reads its own earlier history. It is best-effort (no hit is guaranteed), and an unused cache is cleared within hours to days. The usage of each reply reports the hits as `cache_read`. Under Claude the same took two explicit cache markers: a one-hour one on the prompt and `AnthropicPromptCachingMiddleware` (five minutes) on the last message.
 
-`chat_memory.ChatMemory` persists message history keyed by `thread_id(user_id, chain_id)` (e.g. `"1:42161"`), so each user has an isolated, restart-surviving conversation per chain, shared by Telegram and the web app.
+`chat_memory.ChatMemory` persists message history keyed by `thread_id(user_id, chain_id)` (e.g. `"1:42161"`), so each user has an isolated, restart-surviving conversation per chain. (Until 2026-11-30 the Telegram bot shared it; a conversation from before then can hold messages sent there.)
 
 **The conversation store (2026-10-26).** `ChatMemory` is LangGraph's `SqliteSaver` with a connection per thread instead of one shared behind a lock, on its own file, `wallet-chat.db`. Until then `AsyncSqliteSaver` kept the conversations in `wallet.db` through one connection and one lock on the event loop, so every turn's reads and writes waited in a single line, on the loop the API serves its requests from. Now reads run side by side (WAL), writes hold the file only for the write itself, and they never wait for `wallet.db`'s write lock. It is sync only, so the CLI and the smoke test run `invoke` on a thread (`asyncio.to_thread`) as `chat()` does. A turn is saved **once, as it ends** (`DURABILITY = "exit"`), rather than after every step: about five times fewer writes for a turn with one tool call. Nothing reads a conversation in the middle of a turn (each runs alone, `_turn_running`), a turn that raises is still saved as it stood, and only a crash mid-turn loses that turn. `make chat-memory-test` covers it.
 
@@ -1391,7 +1394,7 @@ The `SYSTEM_PROMPT` teaches the agent the new model up front:
 - **Be brief (2026-10-17).** Replies are read on a phone: the answer first, in a sentence or two, with no greeting, recap of the tools used, headings or closing offer. A quote is two or three short lines, and the prompt shows one as an example ("Transfer 10 USDC to 0x… on Base — worth $10.00, counts $10.00 toward your limit. Fees: $0.35. Nothing has been sent yet: reply yes to send it.").
 - **Measured (`make agent-smoke`, Sepolia fork):** a send went from 3 user messages, 8 model calls and 22.6 s to 2 messages, 4 calls and 8.6 s; a swap from 3 messages, 9 calls and 27.7 s to 2, 4 and 9.9 s. With 0.2 s added to every RPC request (to stand in for a live provider), quoting a send went from 37 requests and 7.9 s to 16 and 0.7 s, confirming it from 20 and 4.3 s to 8 and 1.1 s, and quoting a swap from 45 and 9.6 s to 22 and 1.35 s.
 
-The user's message goes to the model verbatim; the `user_id` travels beside it as runtime context (`AgentContext`), so nothing typed can change whose wallet is acted on. `chat(user_id, chain_id, user_input, network)` is the synchronous entry point; `chat_turn` is the same and also returns the turn's id (None for a failed turn), which the web route and the Telegram bot offer the turn's quote by (`quotes.offer`). It returns the reply as plain text (joining the text blocks of a model that answers in blocks, as Claude did). A failed turn returns a fixed apology, and the exception goes to the log, never to the user: its text can hold RPC URLs with API keys. `get_history(user_id, chain_id, limit)` returns only what was said, never tool traffic, for `GET /api/chat/history`.
+The user's message goes to the model verbatim; the `user_id` travels beside it as runtime context (`AgentContext`), so nothing typed can change whose wallet is acted on. `chat(user_id, chain_id, user_input, network)` is the synchronous entry point; `chat_turn` is the same and also returns the turn's id (None for a failed turn), which the web route, the MCP tools and the CLI offer the turn's quote by (`quotes.offer`). It returns the reply as plain text (joining the text blocks of a model that answers in blocks, as Claude did). A failed turn returns a fixed apology, and the exception goes to the log, never to the user: its text can hold RPC URLs with API keys. `get_history(user_id, chain_id, limit)` returns only what was said, never tool traffic, for `GET /api/chat/history`.
 
 ### Short memory: the chat starts afresh after each transaction
 
@@ -1420,71 +1423,60 @@ transactions.
 **Deleting on request.** `DELETE /api/chat/history?chain_id=` (or with no chain, every chain) runs
 `clear_history`. It deletes the threads and drops the quotes raised in them. The request is refused
 with 409 while a turn is running on one of them in this process, because a turn that finishes after
-its thread was deleted writes the whole history back. A turn running in the Telegram bot (another
+its thread was deleted writes the whole history back. A turn running in the CLI agent (another
 process) can't be seen, so that rare overlap can still undo a delete. The transaction history is
 never touched.
 
 ---
 
-## Section 4 — Telegram Bot
+## Section 4 — Telegram: alerts and read-only commands
 
-`app/telebot.py` exposes the agent as **one Telegram bot for every chain** ([python-telegram-bot v22](https://docs.python-telegram-bot.org/)), run by `make bot`. Each user picks the network inside the chat, with `/chain`.
+Telegram is **for alerts and a quick look at a wallet** (since 2026-11-30). The assistant lives in the web app, which works on a phone with a passkey; the bot doesn't chat, quote or send, holds no key and runs no agent, so a linked Telegram account can read its wallet, never spend from it. Until 2026-11-30 the bot was a full chat front end (turns, `/send`, `/swap`, quote cards with a "Confirm with passkey" link, rationing); see the git history before that date.
 
-> **The entire Telegram layer is optional.** `telebot.py` is just one front end over the same agent; `smart_wallet_agent.py`'s `main()` provides an equivalent interactive CLI (`make agent`) that needs no bot and no Telegram account. It has no browser to hold a passkey, so a turn that offers one quote prints its card, and a typed yes approves it with the harness's soft passkey (`_cli_approve`: `signing.start` → `SoftPasskey.assertion` → `signing.approve` → `confirm_signed`, the approval page's own path). That passkey is approved only on wallets `make deploy-wallet` made; on any other the approval is refused and nothing is sent. Only `make bot` needs the bot's token and the `python-telegram-bot` dependency. Everything below applies to `make bot` only.
+> **The entire Telegram layer is optional.** Without a bot nothing is lost but the alerts: everything else is in the web app, and `smart_wallet_agent.py`'s `main()` provides an interactive CLI (`make agent`) that needs no bot. It has no browser to hold a passkey, so a turn that offers one quote prints its card, and a typed yes approves it with the harness's soft passkey (`_cli_approve`: `signing.start` → `SoftPasskey.assertion` → `signing.approve` → `confirm_signed`, the approval page's own path). That passkey is approved only on wallets `make deploy-wallet` made.
 
-**One bot for every chain (2026-10-16).** It is one BotFather bot, set up in `.env` (`app/telegram_bots.py`): `MITFAH_API` holds its token and `MITFAH_USERNAME` its username (an @ in front is dropped). It can serve five chains (`BOT_CHAINS`, in the order `/chain` lists them: Ethereum, Sepolia, BNB Smart Chain, Arbitrum One, Base). At startup each one's RPC is asked which chain it is, under this server's network name for it (`network_config.network_name`, the `-fork` twin when `APP_FORK_MODE` is on); a network that is unreachable or answers as another chain is left out until the next start (`check_network`), so on forks only the running forks are offered. The ones that pass are kept in `bot_data["networks"]`, and the process exits if none does. The bot refuses to start on a database `make db` hasn't brought up to date, since the chosen network lives in a column migration 6 adds; and if `MITFAH_API` is missing while the old per-chain variables are set, it names them (`telegram_bots.legacy_vars_set`). Until 2026-10-16 each chain had a bot of its own (`MITFAH_<STEM>_API` / `MITFAH_<STEM>_USERNAME`, all five in this one process); the move is in [setup.md](setup.md#moving-from-five-telegram-bots-to-one).
+**One bot, two jobs, three processes.** It is one BotFather bot, set up in `.env` (`app/telegram_bots.py`): `MITFAH_API` holds its token and `MITFAH_USERNAME` its username (an @ in front is dropped).
+- **Alerts** go out from the processes where things happen, straight through the Bot API with that token (`telegram_notify.send`, `sendMessage` over HTTPS), so they reach the user whether or not `make bot` is running:
+  - the **keeper** (`make keeper`): every theft-protection event on the wallet, with a link to cancel or freeze (`guard_watch.notify`); a recurring payment paid, or refused (once per run of refusals); a trading agent spending outside Mitfah (`agents.check_agents`); and the **daily wallet check** below;
+  - the **API**: each trade a trading agent makes through Mitfah (`telegram_notify.tell_user`, from `agent_trades.settle`).
+  Each alert is headed by its network's name and escaped (`telegram_format.headed`, `code_escaped`), so a token's symbol can't become a link. Best effort: a Telegram outage never holds up what the alert is about, and a failure is logged by its type only, since the method URL carries the token.
+- **Read commands** are answered by `app/telebot.py` ([python-telegram-bot v22](https://docs.python-telegram-bot.org/)), run by `make bot`.
 
-**Which network a turn acts on.** `/chain` shows a button for each network where the account has a wallet and whose RPC passed the start-up check (`available_chains`), with a ✓ on the current one (`chain_keyboard`). Pressing one stores it for the account in `users.telegram_chain_id` (`db.set_telegram_chain`). The button's data (`chain:<id>`) comes from the user's Telegram client, so it is checked, never trusted: when a press arrives, `chain_chosen` checks again that it comes from a private chat, from that chat's own user, whose account is linked, and that the data matches one of that account's `available_chains` (compared, never parsed), and refuses anything else. The stored choice is used for as long as that network stays available. With none stored, a user who can use only one network gets it without asking, and it is stored. Otherwise a message gets the buttons and "Which network should I use?" instead of a turn; it isn't held, so the user sends it again once they have picked. A stored network that is no longer available (down when the bot started, say) is never swapped for another without asking: the user is told it isn't available and asked to pick (`resolve_active_chain`, `require_active_chain`). A user with no wallet on any network the bot serves is told so. Every turn passes the chosen chain and its network name to `chat()`, so it acts on that network's wallet whatever network the user last deployed on, and every reply starts with the network's name. Nothing typed in a message can change the network or the account: the account comes only from the linked chat id, and the network only from a checked button press (or, with just one to choose from, that one).
+**The networks.** The bot can serve five chains (`BOT_CHAINS`, in the order `/chain` lists them: Ethereum, Sepolia, BNB Smart Chain, Arbitrum One, Base). At startup each one's RPC is asked which chain it is, under this server's network name for it (`network_config.network_name`, the `-fork` twin when `APP_FORK_MODE` is on); a network that is unreachable or answers as another chain is left out until the next start (`check_network`), so on forks only the running forks are offered. The ones that pass are kept in `bot_data["networks"]`, and the process exits if none does. The bot refuses to start on a database `make db` hasn't brought up to date, since the chosen network lives in a column migration 6 adds; and if `MITFAH_API` is missing while the old per-chain variables are set, it names them (`telegram_bots.legacy_vars_set`). Until 2026-10-16 each chain had a bot of its own; the move is in [setup.md](setup.md#moving-from-five-telegram-bots-to-one).
 
-**One link.** The web app's link (`POST /api/integrations/telegram/link`, which no longer takes a chain) opens the bot, and `/start <nonce>` binds the chat id taken from the update (THREAT_MODEL §4.5). In a private chat Telegram gives a user the same chat id in every bot, so an account linked through one of the old per-chain bots stays linked: the user just presses Start in the new one, since a bot may only write to someone who has. Unlinking (`DELETE /api/integrations/telegram/link`) also forgets the chosen network.
+**Which network a command reads.** `/chain` shows a button for each network where the account has a wallet and whose RPC passed the start-up check (`available_chains`), with a ✓ on the current one (`chain_keyboard`). Pressing one stores it for the account in `users.telegram_chain_id` (`db.set_telegram_chain`). The button's data (`chain:<id>`) comes from the user's Telegram client, so it is checked, never trusted: `chain_chosen` checks that the press comes from a private chat, from that chat's own user, whose account is linked, and that the data matches one of that account's `available_chains` (compared, never parsed). With none stored, a user who can use only one network gets it without asking, and it is stored; otherwise a command gets the buttons instead of an answer, and the user sends it again once they have picked. A stored network that is no longer available is never swapped for another without asking (`resolve_active_chain`, `require_active_chain`). Every read runs with that network as the acting network (`db.acting_network`), whatever network the user last deployed on, and every reply starts with the network's name. Alerts are not filtered by it: they come for every network.
 
-**A quote stays with its network.** Each network is a conversation of its own (`thread_id(user_id, chain_id)`, the one the web chat shows on that network too), and `quotes.take` refuses a quote raised on another chain. So a "yes" sent after switching runs in the new network's conversation and cannot confirm the old network's quote. Switching back within the quote's five minutes finds it again: it is that network's conversation, and the reply names the network.
+**One link.** The web app's link (`POST /api/integrations/telegram/link`) opens the bot, and `/start <nonce>` binds the chat id taken from the update (THREAT_MODEL §4.5). Unlinking (`DELETE /api/integrations/telegram/link`) also forgets the chosen network.
 
-**Private chats only.** Every message handler is registered with `PRIVATE_MESSAGES` (`filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE`), and `chain_chosen` checks the chat itself, since a button press is not a message. In a group, everyone in it could talk to the agent of whoever linked it, so a group gets no answer at all — not even to `/start`, which is what would link it. Groups are also turned off in BotFather (and inline mode is off); the filter holds even if that changes. Edited messages are ignored too: an edit is not a new instruction.
+**Private chats only.** Every message handler is registered with `PRIVATE_MESSAGES` (`filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE`), and `chain_chosen` checks the chat itself, since a button press is not a message. In a group everyone in it could read the wallet of whoever linked it, so a group gets no answer at all — not even to `/start`. Groups are also turned off in BotFather (and inline mode is off); the filter holds even if that changes. Edited messages are ignored too.
 
 | Trigger | What happens |
 |---|---|
-| `/start [nonce]` | `start` completes a link if the deep link carried a nonce, then welcomes the user, naming the active network (or asking for one) and pointing to `/chain`, and checks their wallets 10 s later — or, with no wallet on a network the bot serves, says where to set one up |
-| `/help` | `help_cmd`: what the bot does and every command, with examples for the active network (`/positions` only where it trades on Uniswap V3), and how to switch with `/chain` |
+| `/start [nonce]` | `start` completes a link if the deep link carried a nonce, then welcomes the user, naming the active network (or asking for one), and checks their wallets 10 s later (`first_check`) — or, with no wallet on a network the bot serves, says where to set one up |
+| `/help` | `help_cmd`: the alerts that come here, every command (`/positions` only where it trades on Uniswap V3), how to switch with `/chain`, and the web app's address for the assistant |
 | `/chain` | `chain_cmd`: the network picker, a button per network the account can use, ✓ on the current one |
 | A `/chain` button | `chain_chosen` checks the tap and the chain again, stores the choice, says so and takes the buttons off |
 | `/balance` | `balance_cmd`: the dashboard's own balance read (`routes.wallet._token_balances`): the native coin first, then every token with something in it, LP tokens too, then any that couldn't be read |
-| `/limit` | `limit_cmd`: what is left of the spending limit and per what window, a pause, and the assistant's access — its warning when one is due (`_key_warning`), else the date it runs out |
+| `/limit` | `limit_cmd`: what is left of the spending limit and per what window, a pause, and the devices' approval — its warning when one is due (`wallet_alerts.key_warning`), else the date it runs out |
 | `/history` | `history_cmd`: the last 5 transactions on the network, from the database (UTC time, action, status, short hash), and a pointer to the History tab |
 | `/positions` | `positions_cmd`: the Uniswap V3 positions, one line each (range, earning or not, what it holds, fees to collect); on BSC it says the LP tokens are in `/balance` |
 | `/contacts` | `contacts_cmd`: the saved contacts with their addresses, and that they are changed in the web app |
-| `/web` | `web_cmd`: a link to the web app — `WEB_APP_URL`, or else the first of `CORS_ORIGINS` |
-| `/send <amount> <token> [to] <contact>` | `send_cmd`: checked (`send_words`), then put to the assistant as "Send 10 USDC to Sam" |
-| `/swap <amount> <token> [for\|to] <token>` | `swap_cmd`: checked (`swap_words`), then put to the assistant as "Swap 1 ETH for USDC" |
-| `/cancel` | `cancel_cmd`: drops every quote waiting on the network (`smart_wallet_agent.cancel_quotes`) and records it in the conversation |
-| `/feedback <text>` | `feedback_cmd`: stores a note for the team (below) |
-| A quote card's Cancel button | `quote_button` checks the tap, then discards the quote (`cancel_quote`). Its Confirm is a link to the web app's approval page, not a button the bot answers — below |
-| Any other text | `start_chat` admits the message (rationing, below), then runs a turn on the active network on the bot's chat pool, showing "typing…" meanwhile, and replies with the network's name first |
-| Any other command | `unknown_cmd` says so and points to `/help` |
+| `/protection` | `protection_cmd`: theft protection as Controls reads it (`routes.guard.guard_state`): off, or the wait, the no-wait share, the guardian, frozen or not, a pending turn-off, and each change waiting with when it can run and its cancel link, then the freeze link — the same `/guard` links the alerts carry |
+| Any other text | `not_a_command`: "I don't chat", with the web app's address (`guard_watch.web_app_url`) |
+| An old quote card's button (`q:…`) | `old_card_tap`: answers "Payments are confirmed in the web app now", so a tap on a card from before 2026-11-30 doesn't spin |
+| Any other command (`/send`, `/swap`, `/cancel`, `/web`, `/feedback` included) | `unknown_cmd` says so and points to `/help` |
 
-**Read commands cost no model call (2026-10-17).** `/balance`, `/limit`, `/history`, `/positions`, `/contacts` and `/web` answer from the chain and the database directly, on the default thread pool, without the assistant, `_turn_locks` or the rationing. Their replies are written by the bot as Telegram HTML (`_reply_lines`), not as Markdown: what goes in them — a token's own symbol, a contact's name, a transaction's description — is escaped line by line, so a symbol shaped like `[Claim](https://…)` stays text instead of becoming a link.
+**Replies.** Every reply is written by the bot as Telegram HTML (`_reply_lines` → `telegram_format.headed`), line by line: what goes in it — a token's own symbol, a contact's name, a transaction's description — is escaped, so a symbol shaped like `[Claim](https://…)` stays text instead of becoming a link. Link previews are off (`NO_PREVIEW`), so Telegram never fetches what a link points at. Replies longer than Telegram's 4096-character limit are split between lines (`split_message`; at most 4000 characters, since Telegram counts most emoji as two), with the network's name on the first message only. If Telegram refuses a message's formatting, the same words go out plain (`_send_reply`). Reads run on the default thread pool (`asyncio.to_thread`); a failed read says so ("I couldn't read that from the network just now") and nothing of why.
 
-**`/send` and `/swap` are checked first.** Only the assistant can quote (its tools need the turn's runtime, and the quote must live in its conversation), so these put fixed words to it, as a message would be. Before that, at no cost: the amount must be digits with at most 18 decimals and above zero; each token must be one the wallet knows on the network (listed or added in the web app, by ticker or address), named back by its ticker; and the contact must be saved. The network's own coin is recognised by its own ticker only — on BSC "ETH" is looked up as a token and refused, since the assistant reads "eth" as the native coin and would send BNB. A swap of a token for itself (or the native coin for its wrapped form) is refused. A command that doesn't check out gets the bot's own reply and costs no turn and none of the rationing; one that does goes through the same gate and lock as a message.
+### The daily wallet check
 
-**The quote card and its buttons.** A turn that raised exactly one quote (`quotes.offer` with the turn's id from `chat_turn`) is answered by a card alone — the model's reply to that turn is not sent (2026-10-26, user's call: one message, not two saying the same thing). The bot writes the card from the quote its sign request froze, never the model (`quote_card`): "Confirm on Base?", the quote's `action` (escaped), the slippage for a swap or liquidity change (`PendingTransaction.slippage_bps`), the fees as one figure and how long it stays good, what it counts toward the limit (`charged_usd`, when the limit meters it), how to approve, and — with a slippage — "Tell me if you want to change the slippage.", with a **Confirm with passkey** link and a **✖️ Cancel** button (`q:no:<chain>:<quote_id>`). The link is a plain URL to the web app's approval page, `{WEB_APP_URL}/c/<token>` — not a Mini App, since Telegram forbids signing anything but TON inside one. The token is single use, lasts as long as the quote, and only its SHA-256 is stored (`sign_requests.token_hash`). Telegram refuses a URL button a phone can't open (a web app on `localhost`), so there the link goes in the card's text instead. The page approves with the user's passkey and the API process sends it (`POST /api/sign/finish`, the same as the web card); `telegram_notify` then posts the outcome here and takes the buttons off the card, and a second message says how it landed. A card waiting before a turn whose quote that turn cancelled — superseded by a new card (a new slippage, say) or dropped by the model's `cancel_transaction` — is rewritten as "Cancelled on Base" with its action and slippage and no buttons (`_void_card`); one sent or still open is left alone. With several quotes in one turn there is no card, and the user says which in words (`confirm_transaction` shows the card again); a failed turn shows none. A typed "yes" while a card waits (`signing.is_yes`) gets "Tap Confirm and approve with your passkey." and the card again, with no model call. The Cancel button's data comes from the client, so `quote_button` checks it, never trusts it: a private chat, that chat's own user, a linked account, a well-formed button, and the network in it equal to the account's active network; a `q:ok` button from a card made before passkeys only says how confirming works now. Cancel and `/cancel` write the tap and its outcome into the conversation as a user message and the assistant's reply (`_record_button`), so the next turn knows the quote is gone and the web chat shows it.
+Every day at **12:00 UTC** (`keeper.DAILY_CHECK_HOUR_UTC`) the keeper goes through every chain it serves and checks each linked chat whose account has a wallet there (`db.get_telegram_chats_on_chain`), whichever network the user has picked in `/chain` (`keeper.daily_round`). The first keeper pass at or after the hour runs it (`daily_check_due`), and no other that day: a restart neither repeats it nor runs it early. A keeper that was only slow over noon (a long pass) runs it on its next pass; one that was stopped at noon skips that day's, since a restart waits for the next noon. `make keeper ARGS="--once --daily-check"` runs it now. Until 2026-11-30 this was the bot's own job (`run_daily`); it moved so every scheduled alert comes from one process, and still goes out while the bot is stopped.
 
-**`/feedback`.** Stored in `app_feedback` (migration 7: account, network if one is in use, `source = "telegram"`, the text as written, time), between 3 and 1,000 characters, at most 3 an hour and 10 a day per account, counted in the database so a restart doesn't reset them. It is feedback about the app, read by the team from the table; rating the service's ERC-8004 agent stays a transaction the assistant quotes.
+Each check (`wallet_alerts.warnings_for`) reads the wallet through `_get_wallet_status` with that network as the acting network, and warns on three counts (`wallet_warnings`): no device is approved on the wallet any more (removed, or their approval ran out), the last approval runs out within **3 days** (`constants.SESSION_RENEWAL_WARNING_SECS`, which the dashboard and the quotes use too), or less than **10%** (`BUDGET_ALERT_THRESHOLD`) of the limit is left — only a limit that counts something can run low. On a Uniswap V3 chain it also reads the wallet's positions (`positions.read_positions`), side by side with the status, and warns about each one whose price has left its range (`position_warnings`): "⚠️ Your ETH/USDC position on Base (2,850–3,150 USDC per ETH) is out of range: ETH is at 3,420 USDC, so it isn't earning fees. Move it or take it out in the web app." Such a position earns nothing and nothing about it changes to say so, so the warning repeats every day it stays out; a full-range position is never out of range. Either read failing leaves the other's warnings to go out, and one wallet that can't be read, or one chat Telegram refuses (the user blocked the bot), doesn't stop the others. The list is read afresh each day, so a chat linked or a wallet set up since is included. The bot runs the same check once, 10 seconds after a `/start` (`telebot.first_check`), so a key about to run out is mentioned at once.
 
-**Replies keep their formatting.** The agent writes Markdown for the web app, which Telegram can't show as it is: no tables or headings, and its own Markdown dialect refuses a whole message over one stray character. `app/telegram_format.py` parses each reply with `markdown-it-py` and rebuilds it in the HTML subset Telegram accepts (`parse_mode=HTML`), under the web app's rules (`ChatMarkdown.tsx`): raw HTML in the text stays text, an image is never loaded (its alt text shows instead), and only `http`, `https` and `mailto` links become links. Headings become bold; lists keep their markers; a table becomes one line per row (`**USDC**: 25`, or `**USDC** — Balance: 25 · Value: $25` with more columns), since a phone has no room for columns. Link previews are off (`NO_PREVIEW`), so Telegram never fetches what a link points at. If Telegram still refuses a message's formatting, the same words go out plain (`_send_reply`).
+The expiry warning is why this matters: approving or renewing a device is an owner-signed transaction made in the web app (Controls → Devices), so learning about it after the approval lapsed is learning too late.
 
-Replies longer than Telegram's 4096-character limit are split between paragraphs, list items or table rows, so formatting is never cut in half; messages hold at most 4000 characters, since Telegram counts most emoji as two. A single block too long for one message goes out plain, split at line breaks (`split_message`). Different users are answered side by side (`concurrent_updates`), but one user's messages on one chain take turns (`_turn_locks`), so a "yes" sent while its quote is still being worked out finds that quote.
-
-**Rationed like the web chat (2026-10-16).** Every message to the agent costs model credits. Until 2026-10-16 only the web chat was rationed (Section 5), and the bot queued whatever a chat sent behind `_turn_locks`. Now Telegram uses the same limit, `CHAT_RATE_LIMIT` in `app/chat_limits.py` (20 a minute and 1,000 a day per account), which `routes/chat.py` imports too, so both front ends ration by one number. `start_chat` asks a `TurnGate` to admit each message once it knows the account and the network, before it takes `_turn_locks`, so a flood is refused instead of queued; the gate is released when the turn ends, even one that raised. First, an account may have one message running and one waiting (`TELEGRAM_MAX_WAITING`), counted across networks: a third sent before the first is answered is refused at once and uses none of the limit. Then the limits, all checked before any is counted, so a refused message counts against nothing; the reply says whether it was the minute's limit or the day's, and when to try again. An account is told about each kind of refusal (busy, too fast, the day used up) at most once a minute (`REFUSAL_NOTICE_SECS`), so a flood gets a notice, not one reply per message. Turns run on a thread pool of their own, `TELEGRAM_MAX_CONCURRENT` threads (default 64, from `.env`), so at most that many call the model at once across all users, as `CHAT_MAX_CONCURRENT` caps the web chat; a turn beyond that waits for a free thread. DeepSeek sets no rate limit (under load it answers slower instead of refusing), so the ceiling is the one process, whose CPU every turn shares, and the chain RPC's request limit — a turn makes a dozen or more reads. Measured on 2026-10-19 (`make load-test`, and turns on a mainnet fork), a turn that reads the chain costs the process 50–200 ms of CPU (a swap quote 200), so one core is full at about 35–60 such turns at once; past that nobody is refused but every turn slows, hence 64. Quote-card taps and `/cancel` have their own pool (`_tap_threads`), so they never wait behind turns. Wallet reads and the daily check keep the default pool (`asyncio.to_thread`) for themselves.
-
-**Known limits of the rationing.** The counters live in memory, per process, as slowapi's do for the web chat: they start again from zero when `make bot` restarts, and the web chat and Telegram count separately, so one account can have 300 turns a day on each, 600 in all. A cap shared across processes needs Redis or a database counter; that is production work, not done yet.
-
-### Wallet checks
-
-Every day at **12:00 UTC** (`DAILY_CHECK_TIME`) one job (`daily_check`) goes through every network the bot serves and checks each linked chat whose account has a wallet there (`db.get_telegram_chats_on_chain`), whichever network the user has picked in `/chain`; and once more 10 seconds after a `/start`. Each check reads the wallet through `_get_wallet_status` with that network as the acting network, and warns on three counts (`wallet_warnings`): the assistant's key is inactive (turned off, replaced or run out), it runs out within **3 days** (`constants.SESSION_RENEWAL_WARNING_SECS`, which the dashboard and the quotes use too), or less than **10%** (`BUDGET_ALERT_THRESHOLD`) of the limit is left. On a Uniswap V3 chain it also reads the wallet's positions (`positions.read_positions`), side by side with the status, and warns about each one whose price has left its range (`position_warnings`): "⚠️ Your ETH/USDC position on Base (2,850–3,150 USDC per ETH) is out of range: ETH is at 3,420 USDC, so it isn't earning fees. Ask me to move it or take it out." Such a position earns nothing and nothing about it changes to say so, so the warning repeats every day it stays out; a full-range position is never out of range. Either read failing leaves the other's warnings to go out. The list is read afresh each day, so a chat linked or a wallet set up since the bot started is included without a restart, and a fixed time of day means a restart neither repeats a warning nor puts the next one off. A chat whose user never pressed Start in the bot, or blocked it, is skipped.
-
-The expiry warning is why this matters to a Telegram-only user: renewing the key is an owner-signed transaction they can only make in the web app (Controls → Assistant), so learning about it after the key lapsed is learning too late.
-
-**Running it.** `serve()` opens the checkpointer and calls `init_agent()` once, then runs the bot in the same event loop until Ctrl-C or SIGTERM. Its command menu, every command in `COMMANDS` with a line each, is set at startup. `chat_turn()` runs on the turn pool's threads and a Cancel tap on the tap pool's, both synchronous; SQLite thread safety is handled in `db/__init__.py` via `threading.local()`. Every network's turns share one agent, one checkpointer and one pool of bundler keys (`TELEGRAM_BUNDLER_1`, `_2`, …), which is safe because `tx_sender` counts nonces per `(chain, address)` — but only within one process, so **run exactly one copy**. Telegram also lets only one process poll a bot; a second copy gets "Conflict" errors.
+**Running it.** `serve()` starts the bot in its own event loop until Ctrl-C or SIGTERM, and sets its command menu (`COMMANDS`, a line each) at startup, which also drops commands it no longer has from users' menus. Telegram lets only one process poll a bot, so **run exactly one copy** (a second gets "Conflict" errors). The bot sends no transaction, so unlike the API and the keeper it needs no key and no funded address.
 
 ---
 
@@ -1606,19 +1598,19 @@ What it does that the bot cannot:
 
 Contacts are **web-only**: the list is the destination allowlist, so the agent reads it and can
 never write to it, and adding one takes the owner wallet's EIP-712 signature (the dialog's last step). The chat page is a front end over `chat(user_id, chain_id, …, network)` — the same agent,
-the same history, shared with Telegram through the checkpointer's `thread_id`. The turn acts on
+the same history the CLI agent reads, through the checkpointer's `thread_id`. The turn acts on
 the page's network, and every quote names the network it would run on (`network`). Turns are
 rationed (`routes/chat.py`): one at a time per account, across networks and tabs (a second message
 sent before the first is answered gets 409, not a place in a queue); at most `CHAT_MAX_CONCURRENT`
-(default 64) at once across all accounts (429 while every slot is taken); and `CHAT_RATE_LIMIT`
-from `app/chat_limits.py`, 20 a minute and 1,000 a day per account (429 past it). Telegram takes the
-same limit, counted separately (Section 4).
+(default 180) at once across all accounts (429 while every slot is taken); and `CHAT_RATE_LIMIT`
+from `app/chat_limits.py`, 20 a minute and 1,000 a day per account (429 past it). An AI app's
+quotes count toward the same figures, separately (`mcp_tools.QUOTE_LIMITS`).
 
 **The quote card.** When a turn raised exactly one quote, `post_chat` offers it (`quotes.offer`)
 and the page shows a card above the composer (`components/assistant/QuoteCard.tsx`), read from
 `GET /api/chat/quote?chain_id=` — the newest offered quote still waiting (`quotes.offered`), so it
 is back after a reload. The server writes it from the stored quote, never the model: "Confirm on
-Base?", the `action`, the fees as one figure (`quotes.fee_text`, shared with Telegram) and
+Base?", the `action`, the fees as one figure (`quotes.fee_text`, shared with the approval page and AI apps) and
 `expires_at`; the page shows it as plain text and counts the minutes down, then says it expired.
 **Confirm** runs the passkey flow (`api/sign.ts`, `useSignStart` and `useQuoteAnswer` in
 `hooks/useChat.ts`). The card starts it as soon as it shows (`POST /api/sign/start` with
@@ -1635,19 +1627,18 @@ outcome: "Sending — …", transaction_id}`; the page follows that History row 
 `GET /api/transactions/{id}` every two seconds (`useLanding`, `components/assistant/SendStatus.tsx`,
 a line under the chat) until it is confirmed, failed or dropped, then reads the wallet and the
 History tab again. A pending row this process isn't waiting on (the wait was lost to a restart) is
-settled from the chain when read. The tap and its outcome go into the conversation like
-Telegram's, marked `button` in `GET /api/chat/history`, so the chat shows them as plain text
+settled from the chain when read. The tap and its outcome go into the conversation, marked `button` in `GET /api/chat/history`, so the chat shows them as plain text
 rather than markdown; a send refused as one that would fail (422) is in the chat too, so the page
 reads it again. A tap that the
 server refused changed nothing; one whose answer never arrived may have sent, so the page says to
-check History before trying again. A quote raised in Telegram never gets a card here: quotes live
-in each process's memory.
+check History before trying again. A quote raised in another process (the CLI agent) never gets a
+card here: quotes live in each process's memory.
 
-Telegram is linked once, in Settings: the card's link opens the bot, and once linked the card shows
-the bot's link and, on a desktop, its QR code, with a note to send `/chain` to switch networks. The Assistant page's
-"Open in Telegram" opens the bot, for a linked account. Both take the username from `/api/me`
-(`telegram_bot`, `null` when the server has no `MITFAH_USERNAME`), so a server without a bot offers
-none. `/api/chains` no longer carries it.
+Telegram is for alerts and is linked once, in Settings: the card's link opens the bot, and once
+linked the card shows the bot's link and, on a desktop, its QR code, with a note to send `/chain` to
+switch networks. It takes the username from `/api/me` (`telegram_bot`, `null` when the server has no
+`MITFAH_USERNAME`), so a server without a bot offers none. The Assistant page offers no Telegram link
+since 2026-11-30: the bot doesn't chat.
 
 Setup, scripts, the production settings and the front end's own layout are in
 [web/README.md](../web/README.md).

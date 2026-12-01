@@ -10,7 +10,6 @@ import { Composer } from '../components/assistant/Composer'
 import { QuoteCard } from '../components/assistant/QuoteCard'
 import { SendStatus } from '../components/assistant/SendStatus'
 import { SuggestedPrompts } from '../components/assistant/SuggestedPrompts'
-import { TelegramBotLink } from '../components/assistant/TelegramBotLink'
 import { PageHeader } from '../components/PageHeader'
 import { QueryError } from '../components/QueryError'
 import { useChatHistory, useChatSend, type ChatSend } from '../hooks/useChat'
@@ -40,12 +39,7 @@ export function AssistantPage() {
             : 'Ask about your wallet, pay a contact or swap tokens, within your limit.'
         }
         actions={
-          view.wallet && (
-            <>
-              <TelegramBotLink />
-              <ClearChatButton key={view.wallet.chain_id} chainId={view.wallet.chain_id} />
-            </>
-          )
+          view.wallet && <ClearChatButton key={view.wallet.chain_id} chainId={view.wallet.chain_id} />
         }
       />
       {/* Keyed so a network switch starts with that network's conversation and an empty composer. */}

@@ -249,9 +249,10 @@ def _migrate_telegram_chain(db: sqlite3.Connection):
 
 def _migrate_app_feedback(db: sqlite3.Connection):
     """
-    Adds app_feedback: what users tell the team about the app with the Telegram bot's /feedback.
-    Indexed by account and time, which is how the bot counts each account's feedback against its
-    hourly and daily allowance.
+    Adds app_feedback: what users told the team about the app with the Telegram bot's /feedback.
+    Indexed by account and time, which is how the bot counted each account's feedback against its
+    hourly and daily allowance. /feedback went with the bot's chat on 2026-11-30; the table keeps
+    what was sent, for whoever runs the service to read.
     """
     db.executescript("""
         CREATE TABLE IF NOT EXISTS app_feedback (
@@ -953,7 +954,7 @@ MIGRATIONS = (
     _migrate_token_tables,           # 4: one supported_tokens table for every chain
     _migrate_transaction_direction,  # 5: the History tab's filters
     _migrate_telegram_chain,         # 6: the network chosen in the one Telegram bot
-    _migrate_app_feedback,           # 7: the bot's /feedback
+    _migrate_app_feedback,           # 7: the bot's /feedback (gone; the table stays)
     _migrate_passkeys,               # 8: passkeys instead of server-held session keys
     _migrate_chat_to_own_file,       # 9: the agent's conversations in wallet-chat.db
     _migrate_recurring_payments,     # 10: schedules the keeper pays

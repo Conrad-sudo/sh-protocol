@@ -1,18 +1,17 @@
 """
 Waiting for confirmed transactions to land, off the request that sent them.
 
-A Confirm button, in Telegram or the web chat, answers as soon as its transaction is on the wire
-(tools.sending.submit_quoted). The wait for the receipt -- a block or more, and up to tx_sender's
-MAX_FEE_BUMPS replacements when it stalls -- runs off the request instead: once per bundle in
-bundler.Lane, and for each send on a thread of its own here, at most LANDING_MAX_WAITS at once,
-which reads that send's own outcome from the bundle's receipt. So the slot the tap held is free
+A Confirm, in the web chat or on an AI app's approval page, answers as soon as its transaction is
+on the wire (tools.sending.submit_quoted). The wait for the receipt -- a block or more, and up to
+tx_sender's MAX_FEE_BUMPS replacements when it stalls -- runs off the request instead: once per
+bundle in bundler.Lane, and for each send on a thread of its own here, at most LANDING_MAX_WAITS at
+once, which reads that send's own outcome from the bundle's receipt. So the slot the tap held is free
 again in a second or two, not after the block.
 
 The outcome is written into the History tab here (tools.sending.settle_quoted), whoever is still
-listening. Telegram awaits the future and sends it as a second message; the web chat reads the
-History row (GET /api/transactions/{id}). A restart loses the waits in flight, not the record:
-each send's row is written as pending before it goes out, and the History tab settles it from the
-chain (tx_history.settle_pending). That is why the waits run on daemon threads: stopping the
+listening; the web chat reads that row (GET /api/transactions/{id}). A restart loses the waits in
+flight, not the record: each send's row is written as pending before it goes out, and the History
+tab settles it from the chain (tx_history.settle_pending). That is why the waits run on daemon threads: stopping the
 process never waits for a block, or for a stalled transaction's fee bumps.
 """
 import contextvars
