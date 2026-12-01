@@ -18,8 +18,9 @@ owner (notify), once per event. Only wallets Mitfah has on file are followed: on
 wallet on its chain.
 
 After a recovery, the account the wallet is filed under follows it (follow_recovery), if the new
-owner agreed to take it over: the account then signs in as the new owner, and every session it had
-is signed out, a thief's with the rest.
+owner agreed to take it over: the account then signs in as the new owner, and everything that was
+signed in to it is signed out, a thief's with the rest -- web sessions, connected AI apps and
+personal access tokens.
 """
 import logging
 import os
@@ -38,10 +39,12 @@ from db import (
     get_unnotified_guard_events,
     get_user_by_id,
     get_wallet_holders,
+    guard_tx_has_event,
     has_recovery_claim,
     mark_guard_event_notified,
     rebind_owner_addr,
     record_guard_log,
+    revoke_all_mcp_connections,
     revoke_all_refresh_tokens,
     save_guard_watch,
 )
@@ -220,8 +223,8 @@ def record_owner_receipt(w3: Web3, chain_id: int, wallet: Contract, receipt) -> 
     Records the guard's events in the receipt of an owner transaction sent to the wallet or one of its
     modules -- an approval used, a waiting change run, a no-wait withdrawal -- so what is waiting is
     right as soon as it lands, not only once the keeper's watcher reads the block. Above all, an
-    approval that ran a change also queued takes that copy off the list at once; otherwise the list
-    would offer the same change again.
+    approval that ran a change also queued used that copy up on chain (EntryUsed), and it comes off
+    the list at once rather than at the keeper's next pass.
 
     A wallet without a guard, or a receipt with none of its events, records nothing. A failure is
     logged, never raised: the transaction is confirmed either way, and the watcher records it later.
@@ -279,7 +282,10 @@ def follow_recovery(w3: Web3, chain_id: int, account: str, new_owner: str, mined
     The guardian and a passkey together -- two of the user's keys, neither of them the owner key --
     handed the wallet to `new_owner`. So the account the wallet is filed under now signs in as
     `new_owner`: its contacts, passkeys, Telegram link and History come along, and the old owner
-    address (lost, or a thief's) signs in to nothing. Every session the account had is signed out.
+    address (lost, or a thief's) signs in to nothing. Everything signed in to the account is signed
+    out: its web sessions, every AI app connected to it and every personal access token, since
+    whoever held the old owner key could have made any of them. The Telegram link stays, as the new
+    owner's consent says; the recovery alert asks the user to check which chat it is.
 
     Only with the new owner's say-so. Anyone holding both second keys of a wallet can hand it to any
     address, so a wallet "recovered" to a stranger's address must not pull the stranger in:
@@ -316,6 +322,7 @@ def follow_recovery(w3: Web3, chain_id: int, account: str, new_owner: str, mined
             continue
         if rebind_owner_addr(user_id, new_owner):
             revoke_all_refresh_tokens(user_id)
+            revoke_all_mcp_connections(user_id)
             log.info("chain %s: %s recovered; account %s now signs in as %s", chain_id, account, user_id, new_owner)
             moved.append(user_id)
         else:
@@ -370,7 +377,7 @@ def event_text(w3: Web3, chain_id: int, user_id: int, event: dict) -> str | None
             f"your owner key: cancel it with your passkey or guardian: {guard_link(chain_id, account, args['id'])}"
         )
     if name == "NoWaitWithdrawal":
-        ticker, decimals = tx_history.token_label(w3, user_id, chain_id, args["token"])
+        ticker, decimals = tx_history.token_label(w3, user_id, chain_id, args["token"], ask_token=False)
         amount = int(args["amount"])
         remaining = int(args["remaining"])
         shown = tx_history.amount_text(amount, decimals) if decimals is not None else f"{amount} units of"
@@ -392,6 +399,8 @@ def event_text(w3: Web3, chain_id: int, user_id: int, event: dict) -> str | None
             f"wasn't you, freeze the wallet now: {guard_link(chain_id, account, action='freeze')}"
         )
     if name == "EntryUsed":
+        if guard_tx_has_event(chain_id, event["tx_hash"], account, "Approved"):
+            return None   # an approval used up a queued copy of the call it ran: the Approved alert says it
         entry = get_guard_entry(chain_id, args["id"])
         what = call_text(entry["target"], entry["data"]) if entry else "a change that waited"
         return f"A waiting change ran: {what}."
@@ -407,9 +416,14 @@ def event_text(w3: Web3, chain_id: int, user_id: int, event: dict) -> str | None
     if name == "Unfrozen":
         return "Your wallet is unfrozen. Changes queued before the freeze stay cancelled."
     if name == "Recovered":
+        recovered = f"Your wallet now belongs to {args['newOwner']}, recovered with your guardian and a passkey."
+        user = get_user_by_id(user_id)
+        if user is None or user["owner_addr"] != Web3.to_checksum_address(args["newOwner"]):
+            return recovered   # the account didn't follow it (follow_recovery): nothing was signed out
         return (
-            f"Your wallet now belongs to {args['newOwner']}, recovered with your guardian and a passkey. Sign "
-            "in to Mitfah with that address, or with your passkey."
+            f"{recovered} Everything signed in to your Mitfah account was signed out, connected AI apps and "
+            "access tokens too: sign in again with that address or your passkey. This Telegram link stays, so "
+            "check in Settings that it is your own chat."
         )
     if name == "TurnOffCancelled":
         return "The request to turn theft protection off was called off."

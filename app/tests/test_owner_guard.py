@@ -199,8 +199,11 @@ def test_record():
     check("an approval of another call leaves a queued change waiting",
           [e["id"] for e in db.get_waiting_guard_entries(CHAIN, WALLET)] == [approved["id"]])
     _log("Approved", {"account": WALLET, "target": TARGET, "data": "0x1234", "by": og.KIND_PASSKEY}, "0xd3")
-    check("an approval that ran the queued call itself: no longer offered, so it can't run twice",
+    _log("EntryUsed", {"account": WALLET, "id": approved["id"]}, "0xd3", index=1)
+    check("an approval that ran the queued call itself uses the copy up on chain (EntryUsed): no longer offered",
           db.get_waiting_guard_entries(CHAIN, WALLET) == [] and db.get_guard_entry(CHAIN, approved["id"])["status"] == "used")
+    check("the record knows both happened in one transaction",
+          db.guard_tx_has_event(CHAIN, "0xd3", WALLET, "Approved") and not db.guard_tx_has_event(CHAIN, "0xbb", WALLET, "Approved"))
 
     other = {**queued, "id": "0x" + "02" * 32, "readyAt": 1_800_200_000}
     _log("Queued", other, "0xee", block=11)
@@ -244,6 +247,8 @@ def test_notify():
           "can run from" in queued_text and f"/guard?chain={CHAIN}&wallet={WALLET}&entry=0x" in queued_text)
     check("a freeze says who did it", any("frozen, by your guardian" in t for _, _, t in told))
     check("only the wallet's own account is told", {u for u, _, _ in told} == {1})
+    check("an approval that used up a queued copy is told once, as the approval, not again as a waiting change",
+          sum("A waiting change ran" in t for _, _, t in told) == 1 and any("ran at once, approved by" in t for _, _, t in told))
     check("told again: nothing", guard_watch.notify(w3, CHAIN, lambda *a: told.append(a)) == 0)
 
     _log("NoWaitWithdrawal", {"account": WALLET, "token": og.ZERO_ADDRESS, "amount": 10**17, "remaining": 9 * 10**17}, "0x99")
@@ -278,13 +283,27 @@ def test_recovery():
     wallet = to_checksum_address("0x" + "e5" * 20)
     db.save_wallet_address(user_id, CHAIN, wallet)
     db.save_refresh_token("hash-of-a-session", user_id, int(time.time()) + 3600)
+    # What a thief signed in with the old owner key could have left behind: a connected AI app, a
+    # personal access token, and an app's code approved but not yet exchanged.
+    app_link = db.create_mcp_connection(user_id, "claude", "client-1", "read")
+    db.save_mcp_token("hash-of-an-app-token", app_link, "access", "code-1", int(time.time()) + 3600)
+    personal = db.create_personal_token(user_id, "laptop", "read", "hash-of-a-personal-token", int(time.time()) + 3600, 5)
+    db.save_oauth_request({
+        "id": "request-1", "app": "claude", "client_id": "client-1", "redirect_uri": "https://example.com/cb",
+        "state": "s", "code_challenge": "c", "scope": "read", "resource": "https://mitfah.com/mcp", "binding_hash": "b",
+        "created_at": now, "expires_at": now + 600,
+    })
+    db.approve_oauth_request("request-1", user_id, "hash-of-a-code", now + 600)
+    bystander = db.create_user(owner_addr=to_checksum_address("0x" + "1b" * 20))
+    bystander_link = db.create_mcp_connection(bystander, "claude", "client-2", "read")
     w3 = SimpleNamespace(eth=_FakeEth())
     mined = now + 60
     follow = lambda to=new_owner, at=mined, account=wallet: guard_watch.follow_recovery(w3, CHAIN, account, to, at)  # noqa: E731
 
     _FakeFunctions.current_owner = new_owner
     check("no consent from the new owner: nothing moves", follow() == [] and db.get_user_by_id(user_id)["owner_addr"] == OWNER)
-    check("and no session is signed out", db.get_refresh_token("hash-of-a-session")["revoked"] == 0)
+    check("and nothing is signed out", db.get_refresh_token("hash-of-a-session")["revoked"] == 0
+          and db.get_mcp_connection(app_link)["revoked_at"] is None)
 
     other = db.create_user(owner_addr=to_checksum_address("0x" + "18" * 20))
     db.save_recovery_claim(CHAIN, wallet, other, new_owner, now + 1800, now, signed)
@@ -306,6 +325,18 @@ def test_recovery():
           moved == [user_id] and db.get_user_by_id(user_id)["owner_addr"] == new_owner)
     check("the old owner address signs in to nothing", db.get_user_by_owner_addr(OWNER) is None)
     check("every session the account had is signed out", db.get_refresh_token("hash-of-a-session")["revoked"] == 1)
+    check("every AI app connected to it is disconnected, its tokens with it",
+          db.get_mcp_connection(app_link)["revoked_at"] is not None and db.get_mcp_token("hash-of-an-app-token")["revoked"] == 1)
+    check("every personal access token is revoked",
+          db.get_mcp_connection(personal)["revoked_at"] is not None
+          and db.get_mcp_token("hash-of-a-personal-token")["revoked"] == 1 and db.get_mcp_connections(user_id) == [])
+    check("a code it approved can no longer be exchanged", db.get_oauth_request("request-1")["status"] == "denied")
+    check("another account's apps stay connected", db.get_mcp_connection(bystander_link)["revoked_at"] is None)
+    recovered = {"event": "Recovered", "account": wallet, "tx_hash": "0x77",
+                 "args": {"account": wallet, "newOwner": new_owner, "epoch": 1}}
+    text = guard_watch.event_text(w3, CHAIN, user_id, recovered) or ""
+    check("the recovery alert says what was signed out, and to check which Telegram chat is linked",
+          "signed out" in text and "AI apps" in text and "access tokens" in text and "your own chat" in text, text)
     check("done twice: nothing more", follow() == [])
 
     # The block's time unknown: any consent for this wallet, account and new owner counts.
@@ -334,6 +365,9 @@ def test_recovery():
           moved == [] and db.get_wallet_holders(CHAIN, "0x" + "e6" * 20) == [holder])
     check("whose own wallet on this network stays its own", db.get_wallet_address(own, CHAIN) == theirs)
     check("and the recovering account keeps its address", db.get_user_by_id(holder)["owner_addr"] == to_checksum_address("0x" + "17" * 20))
+    text = guard_watch.event_text(w3, CHAIN, holder, {**recovered, "account": "0x" + "e6" * 20,
+                                                      "args": {"account": "0x" + "e6" * 20, "newOwner": third, "epoch": 1}}) or ""
+    check("and its alert claims no sign-out", text.startswith("Your wallet now belongs to") and "signed out" not in text, text)
     _FakeFunctions.current_owner = NEW_OWNER
 
 
@@ -366,6 +400,64 @@ def test_history():
           and tx_history.describe_share(0) == "every withdrawal waits" and tx_history.describe_share(250).startswith("your owner key alone may withdraw 2.5%"))
 
 
+# ── 8. What an owner's execute does, by its call type ──────────────────────────
+
+
+class _DecimalsAsked:
+    """A chain stand-in whose every token says it has 6 decimals, and that notes who asked."""
+
+    def __init__(self):
+        self.asked: list[str] = []
+        self.eth = self
+
+    def contract(self, address=None, abi=None):
+        def decimals():
+            self.asked.append(address)
+            return SimpleNamespace(call=lambda: 6)
+        return SimpleNamespace(address=address, functions=SimpleNamespace(decimals=decimals))
+
+
+def test_execute_call_types():
+    print("\n[8] An owner's execute, described by its call type: single, batch, delegatecall")
+    abi = db.get_json("./out/SessionHandler.sol/SessionHandler.json")["abi"]
+    wallet = Web3().eth.contract(address=WALLET, abi=abi)
+    chain = _DecimalsAsked()
+    token = to_checksum_address("0x" + "e1" * 20)
+    transfer = bytes.fromhex("a9059cbb") + abi_encode(["address", "uint256"], [TARGET, 5_000_000])
+    single, batch, delegate = bytes(32), b"\x01" + bytes(31), b"\xff" + bytes(31)
+
+    def execute(mode: bytes, execution: bytes) -> bytes:
+        return bytes.fromhex(wallet.encode_abi("execute", [mode, execution])[2:])
+
+    def guarded(data: bytes) -> str:
+        return tx_history.describe_guarded_call(chain, 1, CHAIN, wallet, GUARD, WALLET, data)
+
+    sends = execute(single, bytes.fromhex(token[2:]) + bytes(32) + transfer)
+    check("a single call: described as it is, an unknown token's amount in raw units",
+          guarded(sends) == f"Send 5000000 units of {token[:6]}…{token[-4:]} from the wallet to {TARGET[:6]}…{TARGET[-4:]}",
+          guarded(sends))
+    check("and the token was never asked its decimals", chain.asked == [])
+    history = tx_history.describe_wallet_tx(chain, 1, CHAIN, wallet, {"input": sends, "value": 0})
+    check("History, of the user's own transaction, still asks it", history.startswith("Send 5 ") and chain.asked == [token], history)
+
+    disguised = execute(delegate, bytes.fromhex(token[2:]) + transfer)
+    text = guarded(disguised)
+    check("a delegatecall dressed as a transfer: a plain warning, never \"Send\"",
+          text == f"Let {token[:6]}…{token[-4:]} run any code as your wallet: it could take everything in it", text)
+
+    calls = [(token, 0, transfer), (TARGET, 10**18, b"")]
+    text = guarded(execute(batch, abi_encode(["(address,uint256,bytes)[]"], [calls])))
+    check("a batch: every call listed",
+          text.startswith("Make your wallet run 2 calls at once: 1) Send 5000000 units of ")
+          and "; 2) Send 1 ETH from the wallet to " in text, text)
+    text = guarded(execute(batch, abi_encode(["(address,uint256,bytes)[]"], [[(TARGET, 1, b"")] * 11])))
+    check("a batch too long to list: how many, none of them", text == "Make your wallet run 11 calls at once, too many to list here", text)
+    check("a batch that can't be read: not said to fail",
+          guarded(execute(batch, b"\x01" * 7)) == "Make your wallet run a batch of calls Mitfah can't read")
+    check("a call type the wallet doesn't run: said to fail",
+          guarded(execute(b"\xfe" + bytes(31), bytes(60))).endswith("(it will fail)"))
+
+
 if __name__ == "__main__":
     db.create_user(owner_addr=to_checksum_address("0x" + "99" * 20))   # user 1, who holds WALLET
     db.save_wallet_address(1, CHAIN, WALLET)
@@ -376,5 +468,6 @@ if __name__ == "__main__":
     test_notify()
     test_recovery()
     test_history()
+    test_execute_call_types()
     os.unlink(_tmp_db.name)
     finish("All owner-key protection checks passed.")

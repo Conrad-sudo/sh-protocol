@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Callable
 
+from eth_abi import decode as abi_decode
 from langchain_erc20 import ERC20_ABI
 from web3 import Web3
 from web3.exceptions import TransactionNotFound
@@ -279,8 +280,12 @@ def describe_wallet_tx(w3: Web3, user_id: int, chain_id: int, wallet, tx) -> str
     return described + (f" (approved by your {KIND_NAMES.get(kind, 'second key')})" if kind else "")
 
 
-def _describe_wallet_call(w3: Web3, user_id: int, chain_id: int, wallet, data: bytes) -> str:
-    """describe_wallet_tx for plain calldata: what one call to the wallet does."""
+def _describe_wallet_call(w3: Web3, user_id: int, chain_id: int, wallet, data: bytes, ask_token: bool = True) -> str:
+    """
+    describe_wallet_tx for plain calldata: what one call to the wallet does.
+
+    @param ask_token  Whether a token Mitfah doesn't know may be asked its own decimals (see _token).
+    """
     native = _native(chain_id)
     try:
         fn, args = wallet.decode_function_input(data)
@@ -293,7 +298,7 @@ def _describe_wallet_call(w3: Web3, user_id: int, chain_id: int, wallet, data: b
     if name == "unpause":
         return "Unpause the wallet"
     if name == "withdraw":
-        ticker, decimals = _token(w3, user_id, chain_id, args["token"])
+        ticker, decimals = _token(w3, user_id, chain_id, args["token"], ask_token)
         amount = _amount(args["amount"], decimals) if decimals is not None else f"{args['amount']} units of"
         return f"Withdraw {amount} {ticker} to {_who(user_id, args['to'])}"
     if name == "addWatchedToken":
@@ -306,7 +311,7 @@ def _describe_wallet_call(w3: Web3, user_id: int, chain_id: int, wallet, data: b
         both = native if int(wrapped, 16) == 0 else f"{native} and {_token(w3, user_id, chain_id, wrapped)[0]}"
         return f"Count {both} toward the limit" if args["metered"] else f"Stop counting {both} toward the limit"
     if name == "setTokenCap":
-        ticker, decimals = _token(w3, user_id, chain_id, args["token"])
+        ticker, decimals = _token(w3, user_id, chain_id, args["token"], ask_token)
         amount = _amount(args["limit"], decimals) if decimals is not None else f"{args['limit']} base units"
         return f"Limit {ticker} to {amount} per period"
     if name == "removeTokenCap":
@@ -352,25 +357,68 @@ def _describe_wallet_call(w3: Web3, user_id: int, chain_id: int, wallet, data: b
     if name == "removeAllowedTarget":
         return f"Stop the assistant calling {_spender(chain_id, args['target'])}"
     if name == "execute":
-        return _describe_owner_execute(w3, user_id, chain_id, args["executionCalldata"])
+        return _describe_owner_execute(w3, user_id, chain_id, args["mode"], args["executionCalldata"], ask_token)
     return f"Call {name} on your wallet"
 
 
-def _describe_owner_execute(w3: Web3, user_id: int, chain_id: int, execution: bytes) -> str:
+# ERC-7579 call types: the first byte of `execute`'s mode, which decides how the wallet reads the rest.
+_CALLTYPE_SINGLE = 0x00
+_CALLTYPE_BATCH = 0x01
+_CALLTYPE_DELEGATECALL = 0xFF
+
+# The most calls of one batch a description lists. Past it, none are listed: listing only some would
+# let a thief hide the one that matters behind harmless ones.
+_MAX_BATCH_LISTED = 10
+
+
+def _describe_owner_execute(
+    w3: Web3, user_id: int, chain_id: int, mode: bytes, execution: bytes, ask_token: bool = True
+) -> str:
     """
-    The owner's direct `execute`, single mode: `target (20) || value (32) || data`. A batch, or an
-    encoding that doesn't fit, says only that the wallet runs a call.
+    The owner's direct `execute`, read the way the wallet will run it: by its mode's call type first.
+    A thief with the owner key queues one of these, and the alert is what the user decides on, so
+    the call type is never assumed.
+      - single: `target (20) || value (32) || data`, one call, described as it is;
+      - batch: abi.encode(Execution[]), every call listed (or, past _MAX_BATCH_LISTED, how many);
+      - delegatecall: `target (20) || data`. The target's code runs AS the wallet and can do anything
+        the wallet can, whatever its calldata looks like, so that is all it is described as.
+    Any other call type, or an encoding that doesn't fit, the wallet refuses to run.
     """
-    execution = bytes(execution)
-    if len(execution) < 52:
-        return "Make your wallet run a batch of calls"
+    mode, execution = bytes(mode), bytes(execution)
+    call_type = mode[0] if mode else _CALLTYPE_SINGLE
+    unreadable = "Make your wallet run a call it can't read (it will fail)"
+    if call_type == _CALLTYPE_DELEGATECALL:
+        if len(execution) < 20:
+            return unreadable
+        return f"Let {_spender(chain_id, Web3.to_checksum_address(execution[:20]))} run any code as your wallet: it could take everything in it"
+    if call_type == _CALLTYPE_BATCH:
+        try:
+            (calls,) = abi_decode(["(address,uint256,bytes)[]"], execution, strict=False)
+        except Exception:  # noqa: BLE001 -- not said to fail: the wallet's decoder isn't this one
+            return "Make your wallet run a batch of calls Mitfah can't read"
+        if len(calls) > _MAX_BATCH_LISTED:
+            return f"Make your wallet run {len(calls)} calls at once, too many to list here"
+        listed = "; ".join(
+            f"{i}) {_describe_one_call(w3, user_id, chain_id, target, value, bytes(data), ask_token)}"
+            for i, (target, value, data) in enumerate(calls, 1)
+        )
+        return f"Make your wallet run {_plural(len(calls), 'call')} at once: {listed}"
+    if call_type != _CALLTYPE_SINGLE or len(execution) < 52:
+        return unreadable
     target = Web3.to_checksum_address(execution[:20])
     value = int.from_bytes(execution[20:52], "big")
-    data = execution[52:]
+    return _describe_one_call(w3, user_id, chain_id, target, value, execution[52:], ask_token)
+
+
+def _describe_one_call(
+    w3: Web3, user_id: int, chain_id: int, target: str, value: int, data: bytes, ask_token: bool = True
+) -> str:
+    """One call the wallet makes from `execute`: native coin sent, a token transfer, or a contract call."""
+    target = Web3.to_checksum_address(target)
     if not data:
         return f"Send {_amount(value, 18)} {_native(chain_id)} from the wallet to {_who(user_id, target)}"
     if data[:4] == bytes.fromhex("a9059cbb") and len(data) >= 68:   # transfer(address,uint256)
-        ticker, decimals = _token(w3, user_id, chain_id, target)
+        ticker, decimals = _token(w3, user_id, chain_id, target, ask_token)
         to = Web3.to_checksum_address(data[16:36])
         amount = int.from_bytes(data[36:68], "big")
         shown = _amount(amount, decimals) if decimals is not None else f"{amount} units of"
@@ -423,12 +471,15 @@ def describe_guarded_call(
     recurring payment) or on the guard itself (its settings). What a queued change, an approval or
     an alert is described as.
 
+    Amounts of a token Mitfah doesn't know are shown in raw units: asking such a token its decimals
+    would let whoever made it choose how big the amount looks.
+
     @param wallet  The user's SessionHandler, bound (its ABI decodes the wallet's calls).
     """
     target = Web3.to_checksum_address(target)
     data = bytes(data)
     if target == wallet.address:
-        return _describe_wallet_call(w3, user_id, chain_id, wallet, data)
+        return _describe_wallet_call(w3, user_id, chain_id, wallet, data, ask_token=False)
     if target == Web3.to_checksum_address(guard_address):
         return _describe_guard_setting(w3, user_id, chain_id, guard_address, data)
     decoded = _decode_with(w3, _AGENT_MODULE_ABI_PATH, data)
@@ -441,7 +492,7 @@ def describe_guarded_call(
     decoded = _decode_with(w3, _RECURRING_MODULE_ABI_PATH, data)
     if decoded and decoded[0] == "createSchedule":
         args = decoded[1]
-        ticker, decimals = _token(w3, user_id, chain_id, args["token"])
+        ticker, decimals = _token(w3, user_id, chain_id, args["token"], ask_token=False)
         amount = _amount(args["amount"], decimals) if decimals is not None else f"{args['amount']} units of"
         return f"Pay {amount} {ticker} to {_who(user_id, args['recipient'])} every {_window(args['interval'])}"
     return f"Call {_short(target)} from your owner address"
@@ -588,8 +639,17 @@ def _window(seconds: int) -> str:
     return _plural(round(seconds / 60), "minute")
 
 
-def _token(w3: Web3, user_id: int, chain_id: int, address: str) -> tuple[str, int | None]:
-    """(TICKER, decimals) for a token the wallet holds. Decimals are None if they can't be read."""
+def _token(w3: Web3, user_id: int, chain_id: int, address: str, ask_token: bool = True) -> tuple[str, int | None]:
+    """
+    (TICKER, decimals) for a token the wallet holds. Decimals are None if they can't be read.
+
+    The ticker only ever comes from Mitfah's lists (supported or the user's custom tokens), else the
+    shortened address. Decimals come from the custom token's record, else from the token itself.
+
+    @param ask_token  False: a token on neither list is not asked its decimals (None, so the amount
+                      shows in raw units). Its maker chooses what it answers, and could make a large
+                      amount look small in a theft-protection alert.
+    """
     address = Web3.to_checksum_address(address)
     if int(address, 16) == 0:
         return _native(chain_id), 18
@@ -599,7 +659,7 @@ def _token(w3: Web3, user_id: int, chain_id: int, address: str) -> tuple[str, in
     )
     ticker = (listed or custom or {}).get("ticker")
     decimals = custom["decimals"] if custom else None
-    if decimals is None:
+    if decimals is None and (listed or ask_token):
         try:
             decimals = w3.eth.contract(address=address, abi=ERC20_ABI).functions.decimals().call()
         except Exception:  # noqa: BLE001 -- the line still says what happened, in base units

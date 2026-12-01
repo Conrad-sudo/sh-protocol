@@ -1313,8 +1313,11 @@ viem before asking for a signature (`web/src/lib/guard.ts`).
 
 **Recovery moves the account, with the new owner's consent** (2026-11-30). After a `Recovered` event, if
 the wallet's `owner()` is the new owner, the account the wallet is filed under follows it
-(`guard_watch.follow_recovery`): `users.owner_addr` becomes the new owner and every refresh token is
-revoked, a thief's with the rest. Only if:
+(`guard_watch.follow_recovery`): `users.owner_addr` becomes the new owner, and everything signed in to
+the account is signed out, a thief's with the rest: every refresh token, and every AI-app connection and
+personal access token with their tokens, plus any app code it approved but not yet exchanged
+(`db.revoke_all_mcp_connections`). The Telegram link stays, as the consent says; the `Recovered` alert
+and the web app's recovery screen ask the user to check in Settings that the linked chat is theirs. Only if:
 
 - the new owner signed the consent before the recovery was built — a plain EIP-191 message naming the
   site (`passkey.rp_id()`), the chain, the wallet, the new owner and the account, and saying the
@@ -1336,11 +1339,15 @@ address — the protocol redeployed — starts again from the head), and the API
 guard transaction it confirms (`record_receipt`), and of the owner's own confirms — tx, session, agents,
 recurring — (`record_owner_receipt`), so the dashboard shows a change at once. Only wallets Mitfah has
 on file are followed. `db.record_guard_log` records each log once, with what it does to the waiting
-list, in one transaction: `Queued` adds an entry, `EntryUsed` and `Cancelled` end it, `Approved` ends any
-queued copy of the same call (the guard leaves it on chain, where it could otherwise run a second time),
-and a new epoch (`Frozen`, `Unfrozen`, `Recovered`, `ProtectionOff`) voids them all. Then the keeper alone
+list, in one transaction: `Queued` adds an entry, `EntryUsed` and `Cancelled` end it (an approval of a
+call that was also queued uses that copy up on chain, with an `EntryUsed` after its `Approved`), and a new
+epoch (`Frozen`, `Unfrozen`, `Recovered`, `ProtectionOff`) voids them all. Then the keeper alone
 tells the owner on Telegram (`notify`, via `keeper._tell_owner`), once per event, every one of the guard's
-15 events: a queued change says what it does and links to cancel it, `{WEB_APP_URL}/guard?chain=&wallet=&entry=`;
+15 events (an `EntryUsed` in the same transaction as an `Approved` is not told twice): a queued change says
+what it does — read the way the wallet will run it (`tx_history.describe_guarded_call`): an `execute` by its
+call type, a delegatecall only as "Let X run any code as your wallet: it could take everything in it", a
+batch call by call (past ten, only how many), and a token Mitfah doesn't list in raw units, never asked
+its decimals — and links to cancel it, `{WEB_APP_URL}/guard?chain=&wallet=&entry=`;
 others link `&do=freeze`. The web app's Recent activity shows the same words with the Telegram link
 taken out.
 

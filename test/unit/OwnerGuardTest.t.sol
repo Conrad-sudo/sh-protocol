@@ -1,7 +1,7 @@
 //SPDX-License-Identifier:MIT
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {PackedUserOperation} from "@account-abstraction/contracts/interfaces/PackedUserOperation.sol";
 import {PackedUserOperation as OZPackedUserOperation} from "@openzeppelin/contracts/interfaces/draft-IERC4337.sol";
 import {MODULE_TYPE_EXECUTOR} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
@@ -908,6 +908,56 @@ contract OwnerGuardTest is Test {
         (bool ok, bytes memory ret) = address(wallet).call(approved);
         assertFalse(ok);
         assertEq(ret, abi.encodeWithSelector(OwnerGuard.OwnerGuard_InvalidApproval.selector, address(wallet)));
+    }
+
+    /// @notice A change that is queued AND then run at once with an approval can't run a second time:
+    ///         the approval uses the queued copy up. Otherwise whoever holds the owner key could re-run
+    ///         the raise once its wait is over, after the user had lowered the limit again.
+    function test_approval_usesUpTheQueuedCopy() public {
+        bytes memory raise = abi.encodeCall(SessionHandler.setDailyLimit, (9000e18));
+        bytes32 id = _queue(address(wallet), raise);
+        bytes memory approved = _approvedByAlice(address(wallet), raise);
+
+        vm.expectEmit(address(guard));
+        emit OwnerGuard.Approved(address(wallet), address(wallet), raise, KIND_PASSKEY);
+        vm.expectEmit(address(guard));
+        emit OwnerGuard.EntryUsed(address(wallet), id);
+        _expectOwnerRuns(address(wallet), approved);
+        assertEq(guard.entryOf(id).account, address(0), "the queued copy is gone");
+
+        _expectOwnerRuns(address(wallet), _approvedByAlice(address(wallet), abi.encodeCall(SessionHandler.setDailyLimit, (1e18))));
+        vm.warp(block.timestamp + WAIT);
+        _expectOwnerReverts(address(wallet), raise, _mustWait(address(wallet), raise));
+        assertEq(wallet.getConfig().dailyLimitUsd, 1e18);
+    }
+
+    /// @notice The same for a withdrawal, and for a setting on the guard itself.
+    function test_approval_usesUpTheQueuedCopy_withdrawAndSettings() public {
+        bytes memory take = _withdrawCall(address(usdc), 10_000e6, kani);
+        bytes32 takeId = _queue(address(wallet), take);
+        _expectOwnerRuns(address(wallet), _approvedByAlice(address(wallet), take));
+        assertEq(guard.entryOf(takeId).account, address(0));
+
+        bytes memory wait = abi.encodeCall(OwnerGuard.setWait, (address(wallet), 2 days));
+        bytes32 waitId = _queue(address(guard), wait);
+        _expectOwnerRuns(address(guard), _approvedByGuardian(address(guard), wait));
+        assertEq(guard.entryOf(waitId).account, address(0));
+
+        vm.warp(block.timestamp + 2 days);
+        _expectOwnerReverts(address(wallet), take, _mustWait(address(wallet), take));
+        assertEq(usdc.balanceOf(kani), 10_000e6, "paid once");
+    }
+
+    /// @notice An approval with nothing queued uses nothing up and says nothing about an entry.
+    function test_approval_withNothingQueued_emitsNoEntryUsed() public {
+        bytes memory call_ = abi.encodeCall(SessionHandler.setDailyLimit, (1e18));
+        bytes memory approved = _approvedByAlice(address(wallet), call_);
+        vm.recordLogs();
+        _expectOwnerRuns(address(wallet), approved);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            assertTrue(logs[i].topics[0] != OwnerGuard.EntryUsed.selector, "no EntryUsed");
+        }
     }
 
     function test_approval_withdrawPastTheShare() public {

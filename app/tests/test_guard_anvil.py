@@ -375,8 +375,8 @@ def test_approve(run: Run):
         "deadline": options["deadline"], "signature": "0x" + signed.signature.hex().removeprefix("0x")})
     check("anyone else's signature is refused", r.status_code == 400 and "didn't accept" in r.text, r.text[:200])
 
-    # Queued, then run at once with an approval: the guard leaves the queued copy, so Mitfah's list
-    # must drop it as soon as the approved call is confirmed, or it would offer the change again.
+    # Queued, then run at once with an approval: the guard uses the queued copy up with it, so it can't
+    # run a second time, and Mitfah's list drops it as soon as the approved call is confirmed.
     answer = run.owner_tx("/api/wallet/window-duration/prepare", {"window_secs": 10_800})
     run.confirm_guard(send(run.owner, answer["guard"]["queue_tx"]))
     check("queued, it waits", [e["id"] for e in run.guard_state()["entries"]] == [answer["guard"]["entry_id"]])
@@ -386,7 +386,10 @@ def test_approve(run: Run):
     run.run_owner(r.json()["tx"])
     check("run at once instead: it ran", read_spending_config(run.wallet)["windowDuration"] == 10_800)
     entries = run.guard_state()["entries"]
-    check("and it is no longer offered as waiting, so it can't run twice", entries == [], str(entries)[:300])
+    check("and it is no longer offered as waiting", entries == [], str(entries)[:300])
+    on_chain = run.guard.functions.entryOf(answer["guard"]["entry_id"]).call()
+    check("nor queued on chain: the approval used the copy up, so it can't run twice",
+          int(on_chain[0], 16) == 0, str(on_chain))
 
 
 # ── 6. The no-wait share ────────────────────────────────────────────────────────

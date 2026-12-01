@@ -196,6 +196,32 @@ def revoke_mcp_connection(connection_id: int, user_id: int | None = None) -> boo
     return ended
 
 
+def revoke_all_mcp_connections(user_id: int) -> int:
+    """
+    Ends every connection the account has -- AI apps and personal access tokens alike -- with every
+    token they hold, and voids each code it approved that no app has exchanged yet, in one
+    transaction. What a recovery does: whoever held the old owner key may have connected an app.
+
+    @return  How many live connections were ended.
+    """
+    db = get_db()
+    now = int(time.time())
+    try:
+        ended = db.execute(
+            "UPDATE mcp_connections SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now, user_id)
+        ).rowcount
+        db.execute(
+            "UPDATE mcp_tokens SET revoked = 1 WHERE connection_id IN (SELECT id FROM mcp_connections WHERE user_id = ?)",
+            (user_id,),
+        )
+        db.execute("UPDATE oauth_requests SET status = 'denied' WHERE user_id = ? AND status = 'approved'", (user_id,))
+        db.commit()
+    except Exception:
+        db.rollback()   # never leave the write lock held (see db.users.create_user)
+        raise
+    return ended
+
+
 def touch_mcp_connection(connection_id: int, now: int):
     """Records that a connection was just used, at most once a minute so busy apps don't write on every call."""
     db = get_db()

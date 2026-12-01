@@ -25,8 +25,8 @@ def record_guard_log(
     """
     Records one event of a wallet's guard, and what it does to the changes queued on the wallet, in
     one transaction: a Queued event adds a waiting change, EntryUsed and Cancelled end the one queued
-    under its id, Approved ends any queued copy of the call it ran, and a new epoch (_VOIDING) ends
-    them all.
+    under its id, and a new epoch (_VOIDING) ends them all. (An approved call that was also queued
+    uses its entry up on chain, with an EntryUsed in the same transaction.)
 
     Nothing happens for a log already recorded, so reading the same blocks twice, or a receipt the
     keeper has also read, changes nothing.
@@ -65,16 +65,6 @@ def record_guard_log(
                     "UPDATE guard_entries SET status = ?, closed_tx = ? WHERE chain_id = ? AND id = ? AND ready_at = ?",
                     ("used" if event == "EntryUsed" else "cancelled", tx_hash, chain_id, args["id"], waiting["ready_at"]),
                 )
-        elif event == "Approved":
-            # A second key's approval ran a call that may also be queued. The guard leaves that queued
-            # copy in place, so once ready it would offer the same change again -- a second withdrawal
-            # of the same amount, say. It is done, so it is no longer listed as waiting. (On chain it
-            # stays until it expires: only the owner key could run it, and only exactly as queued.)
-            db.execute(
-                "UPDATE guard_entries SET status = 'used', closed_tx = ? "
-                "WHERE chain_id = ? AND account = ? AND target = ? AND data = ? AND status = 'waiting'",
-                (tx_hash, chain_id, account, args["target"], args["data"]),
-            )
         elif event in _VOIDING:
             db.execute(
                 "UPDATE guard_entries SET status = 'void', closed_tx = ? "
@@ -110,6 +100,15 @@ def get_unnotified_guard_events(chain_id: int, limit: int = 100) -> list[dict]:
         (chain_id, limit),
     ).fetchall()
     return [_event(r) for r in rows]
+
+
+def guard_tx_has_event(chain_id: int, tx_hash: str, account: str, event: str) -> bool:
+    """Whether one transaction emitted `event` about `account`, as far as it is recorded."""
+    row = get_db().execute(
+        "SELECT 1 FROM guard_events WHERE chain_id = ? AND tx_hash = ? AND account = ? AND event = ? LIMIT 1",
+        (chain_id, tx_hash, account, event),
+    ).fetchone()
+    return row is not None
 
 
 def mark_guard_event_notified(event_id: int):

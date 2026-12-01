@@ -32,7 +32,8 @@ interface IGuardedAccount {
  *        - a SECOND KEY approved it: the guardian's or a passkey's signature over that exact call,
  *          attached to the end of the owner's calldata (see {APPROVAL_MAGIC}). Two keys act at once.
  *      The wallet (or the module the change lives on) asks {check} about the exact call it is about to
- *      run, and the entry or the approval is used up. Nothing else can run in its place.
+ *      run, and the entry or the approval is used up. Nothing else can run in its place. An approved
+ *      call that is also queued uses that entry up too, so it can't run a second time later.
  * @dev Who can do what, per wallet:
  *        - The OWNER: queue a change and run it once it is ready; run any change at once with a second
  *          key's approval attached; withdraw up to the no-wait share of each token's balance per
@@ -132,7 +133,8 @@ contract OwnerGuard is EIP712 {
     event NoWaitChanged(address indexed account, uint16 noWaitBps);
     /// @notice The owner queued `data` for `target` to run from `readyAt`. The alert a user must see.
     event Queued(address indexed account, bytes32 indexed id, address target, bytes data, uint48 readyAt);
-    /// @notice A queued call ran, using its entry up.
+    /// @notice A queued call ran, using its entry up: after its wait, or at once with a second key's
+    ///         approval (which then emits {Approved} too).
     event EntryUsed(address indexed account, bytes32 indexed id);
     /// @notice A queued call was cancelled by a second key.
     /// @param by {KIND_GUARDIAN} or {KIND_PASSKEY}.
@@ -327,7 +329,7 @@ contract OwnerGuard is EIP712 {
         address account = msg.sender;
         Protection memory p = _protections[account];
         if (p.waitSeconds == 0) return;
-        if (_tryApproval(account, p.guardian, account, data)) return;
+        if (_tryApproval(account, p.guardian, p.epoch, account, data)) return;
         if (p.frozen) revert OwnerGuard_Frozen(account);
         if (p.noWaitBps != 0) {
             (uint256 windowStart, uint256 used, uint256 snapshot, uint256 cap) =
@@ -498,7 +500,9 @@ contract OwnerGuard is EIP712 {
         Protection storage p = _protectionOn(account);
         if (!p.frozen) revert OwnerGuard_NotFrozen(account);
         _requireOwner(account);
-        if (!_tryApproval(account, p.guardian, address(this), msg.data)) revert OwnerGuard_NeedsApproval(account);
+        if (!_tryApproval(account, p.guardian, p.epoch, address(this), msg.data)) {
+            revert OwnerGuard_NeedsApproval(account);
+        }
         uint40 epoch = p.epoch + 1;
         p.epoch = epoch;
         p.frozen = false;
@@ -539,7 +543,9 @@ contract OwnerGuard is EIP712 {
         Protection storage p = _protectionOn(account);
         _requireOwner(account);
         if (_turnOffAt[account] == 0) revert OwnerGuard_NoTurnOffRequest(account);
-        if (!_tryApproval(account, p.guardian, address(this), msg.data)) revert OwnerGuard_NeedsApproval(account);
+        if (!_tryApproval(account, p.guardian, p.epoch, address(this), msg.data)) {
+            revert OwnerGuard_NeedsApproval(account);
+        }
         delete _turnOffAt[account];
         emit TurnOffCancelled(account);
     }
@@ -552,7 +558,7 @@ contract OwnerGuard is EIP712 {
     function turnOff(address account) external {
         Protection storage p = _protectionOn(account);
         _requireOwner(account);
-        if (!_tryApproval(account, p.guardian, address(this), msg.data)) {
+        if (!_tryApproval(account, p.guardian, p.epoch, address(this), msg.data)) {
             uint48 at = _turnOffAt[account];
             if (at == 0) revert OwnerGuard_NoTurnOffRequest(account);
             if (block.timestamp < at) revert OwnerGuard_TurnOffNotReady(at);
@@ -652,7 +658,7 @@ contract OwnerGuard is EIP712 {
     /// @dev Lets `data` run on `target`: with a second key's approval attached, or else -- unless the
     ///      wallet is frozen -- by using up its ready entry.
     function _authorize(address account, Protection memory p, address target, bytes calldata data) private {
-        if (_tryApproval(account, p.guardian, target, data)) return;
+        if (_tryApproval(account, p.guardian, p.epoch, target, data)) return;
         if (p.frozen) revert OwnerGuard_Frozen(account);
         _useEntry(account, p.epoch, target, data);
     }
@@ -682,8 +688,12 @@ contract OwnerGuard is EIP712 {
      *      never quietly fall back to the queue, which would hide why the owner's call failed.
      * @dev The approval signs the call WITHOUT itself, for `target` -- the contract asking -- so it can't
      *      be moved to another contract or another call.
+     * @dev The same call may also be queued (in `epoch`, the current one): the owner queued it, then a
+     *      second key let it run at once. That entry is used up with the approval. Left in place it
+     *      could run the call a second time once ready -- after the user undid it, say -- by whoever
+     *      holds the owner key.
      */
-    function _tryApproval(address account, address guardian, address target, bytes calldata data)
+    function _tryApproval(address account, address guardian, uint40 epoch, address target, bytes calldata data)
         private
         returns (bool)
     {
@@ -700,6 +710,11 @@ contract OwnerGuard is EIP712 {
         uint8 kind = _requireSecondKey(account, guardian, digest, deadline, data[callLength:length - _FOOTER_TAIL], true);
         _usedApprovals[digest] = true;
         emit Approved(account, target, call_, kind);
+        bytes32 id = _entryId(account, target, call_, epoch);
+        if (_entries[id].account != address(0)) {
+            delete _entries[id];
+            emit EntryUsed(account, id);
+        }
         return true;
     }
 

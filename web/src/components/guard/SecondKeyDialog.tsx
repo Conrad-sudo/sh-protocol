@@ -252,6 +252,10 @@ function SecondKeyBody({
             Your wallet now belongs to <AddressText address={recovered} />. Sign in to Mitfah with that address to keep
             using it.
           </Message>
+          <Text className="mf-settings-note">
+            Everything signed in to your account is signed out, connected AI apps and access tokens too. Your Telegram
+            link stays: once you are signed in, check in Settings that it is your own chat.
+          </Text>
         </Modal.Body>
         <Modal.Footer className="mf-modal-actions">
           <Button
