@@ -1,13 +1,13 @@
 import { CONTACT_EMAIL, LegalPage } from './LegalPage'
 
-/** DRAFT privacy policy. Every item below matches what the app actually stores (app/db.py). */
+/** DRAFT privacy policy. Every item below matches what the app actually stores (app/db/). */
 export function PrivacyPage() {
   return (
     <LegalPage
       title="Privacy Policy"
       description="What Mitfah stores about you and why, what stays in your browser, who else sees your data, how long it is kept and your choices."
       path="/privacy"
-      updated="30 November 2026"
+      updated="1 December 2026"
     >
       <p>
         This policy explains what Mitfah stores about you, why, and who else sees it. Mitfah is an AI assistant that
@@ -22,8 +22,9 @@ export function PrivacyPage() {
           name, email address or a password.
         </li>
         <li>
-          <strong>Assistant keys:</strong> the key the assistant uses to act for each wallet. It is stored encrypted, and
-          the encryption key is kept in a separate key service, not in our database.
+          <strong>Passkeys:</strong> the passkeys you use to approve the assistant's transactions. The private key stays
+          on your device, or in your password manager if it syncs passkeys. We keep only the public key, the device
+          name and when you made it, so we can check your approvals.
         </li>
         <li>
           <strong>Contacts:</strong> the names and addresses you save as people the assistant may pay. Your wallet signs
@@ -33,6 +34,11 @@ export function PrivacyPage() {
           <strong>Chat history:</strong> your messages to the assistant and its replies, including the tools it used and
           their results, kept per wallet so the conversation can continue. It is cleared after each transaction, keeping
           only the last message and reply, and you can delete it at any time.
+        </li>
+        <li>
+          <strong>Approval requests:</strong> each transaction the assistant asks you to approve with a passkey — what
+          it would do, the network, and whether it was sent or cancelled — so the approval page can show it to you and
+          send it once you approve.
         </li>
         <li>
           <strong>Transaction history:</strong> each transaction made through Mitfah — its hash, what it did, the
